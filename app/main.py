@@ -381,8 +381,10 @@ async def shikimori_recommendation(session, original_title, original_summary):
                         continue
                     seen_people.add(person_id)
                     person_name = plain(person.get("russian") or person.get("name") or "")
-                    current_character = plain((role.get("character") or {}).get("russian") or (role.get("character") or {}).get("name") or "")
-                    if not person_name:
+                    character_data = role.get("character") or {}
+                    current_character = plain(character_data.get("russian") or character_data.get("name") or "")
+                    # Staff credits without a character are not voice-acting credits.
+                    if not person_name or not current_character:
                         continue
                     other_roles = []
                     try:
@@ -565,7 +567,7 @@ async def collect_channel(session, key):
         for score, source, entry, link, original_title, original_summary in candidates:
             try:
                 title = await translate_ru(session, original_title)
-                summary = await translate_ru(session, original_summary[:900]) if original_summary else ""
+                summary = await translate_ru(session, original_summary[:1800 if key == "anime" else 900]) if original_summary else ""
                 anime_extra = await shikimori_recommendation(session, original_title, original_summary) if key == "anime" else ""
                 gaming_extra = await steam_game_info(session, original_title, original_summary) if key == "gaming" else ""
                 trailer_link = await article_trailer_link(session, entry, link, original_title, original_summary)
