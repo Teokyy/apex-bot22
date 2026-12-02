@@ -397,8 +397,8 @@ async def status(message):
     conn = db()
     try:
         await message.answer(
-            f"AniMuds: {'пауза' if PAUSED['anime'] else 'активен'} · очередь {pending_count(conn,'anime')} · сегодня без лимита/{DAILY_CAP}\n"
-            f"GameMuds: {'пауза' if PAUSED['gaming'] else 'активен'} · очередь {pending_count(conn,'gaming')} · сегодня без лимита/{DAILY_CAP}\n"
+            f"AniMuds: {'пауза' if PAUSED['anime'] else 'активен'} · очередь {pending_count(conn,'anime')} · сегодня без лимита\n"
+            f"GameMuds: {'пауза' if PAUSED['gaming'] else 'активен'} · очередь {pending_count(conn,'gaming')} · сегодня без лимита\n"
             f"Сбор: раз в {POLL_INTERVAL} мин. · Публикация: раз в {POST_INTERVAL} мин. · Перевод: {'включён' if TRANSLATE else 'выключен'}"
         )
     finally: conn.close()
