@@ -1369,6 +1369,234 @@ async def test_rubrics(message):
     await send_long_text(message.bot, CHANNELS["gaming"], gaming_sample)
     await message.answer(f"Тестовые публикации отправлены: {len(posts)} рубрик AniMuds и 1 пример GameMuds. Все материалы помечены «ТЕСТ»; фактические данные в макетах условные.")
 
+
+RUBRIC_PUBLISH_LOCK = asyncio.Lock()
+
+async def _rubric_rss_item(session, pattern):
+    """Return one recent, source-backed RSS item matching a rubric."""
+    candidates = []
+    for source, feed_url in FEEDS["anime"]:
+        try:
+            feed = await asyncio.to_thread(feedparser.parse, feed_url)
+            for entry in list(feed.entries)[:MAX_PER_FEED]:
+                title = plain(entry.get("title"))
+                summary = plain(entry.get("summary") or entry.get("description"))
+                link = clean(entry.get("link", ""))
+                if not link or not title or not pattern.search(title + " " + summary):
+                    continue
+                age = entry_age_hours(entry)
+                if age is not None and age > 72:
+                    continue
+                candidates.append((age if age is not None else 9999, source, entry, title, summary, link))
+        except Exception:
+            log.debug("Rubric RSS source failed: %s", source, exc_info=True)
+    candidates.sort(key=lambda x: x[0])
+    if not candidates:
+        return None
+    _, source, entry, title, summary, link = candidates[0]
+    translated_title = await translate_ru(session, title)
+    translated_summary = await translate_ru(session, summary[:1200]) if summary else ""
+    return source, entry, translated_title, translated_summary, link
+
+async def _rubric_ranked_post(session, now):
+    async with session.get("https://shikimori.one/api/animes",
+        params={"kind": "tv,movie,ova,ona", "order": "ranked", "limit": 10, "score": "7"},
+        headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
+        response.raise_for_status()
+        items = await response.json(content_type=None)
+    items = [x for x in items if isinstance(x, dict) and x.get("id") and x.get("score")]
+    if not items:
+        return None
+    lines = ["🏆 <b>РЕЙТИНГ АНИМЕ НЕДЕЛИ</b>",
+             f"<i>Срез на {now.strftime('%d.%m.%Y')} · рейтинг сообщества Shikimori</i>", ""]
+    for i, item in enumerate(items[:10], 1):
+        name = plain(item.get("russian") or item.get("name") or "")
+        if not name:
+            continue
+        score = float(item.get("score") or 0)
+        lines.append(f"{i}. <b>{html.escape(name)}</b> — ⭐ {score:.2f}/10")
+    lines += ["", "<i>Это рейтинг по оценкам Shikimori, а не редакционный топ и не число просмотров.</i>",
+              '<a href="https://shikimori.one">Источник: Shikimori</a>', "#АнимеРейтинг"]
+    return "\n".join(lines)
+
+async def publish_all_rubrics(message):
+    """Admin-only, resumable daily publishing of source-backed editorial rubrics."""
+    if not admin(message):
+        return
+    if RUBRIC_PUBLISH_LOCK.locked():
+        await message.answer("Публикация рубрик уже выполняется. Дождись итогового отчёта.")
+        return
+    async with RUBRIC_PUBLISH_LOCK:
+        now = datetime.now(EDITORIAL_TZ)
+        day_key = now.date().isoformat()
+        conn = db()
+        try:
+            conn.execute("""CREATE TABLE IF NOT EXISTS rubric_publications (
+                publish_date TEXT NOT NULL, rubric TEXT NOT NULL, posted_at TEXT NOT NULL,
+                PRIMARY KEY (publish_date, rubric)
+            )""")
+            conn.commit()
+            done = {row[0] for row in conn.execute(
+                "SELECT rubric FROM rubric_publications WHERE publish_date=?", (day_key,)).fetchall()}
+        finally:
+            conn.close()
+
+        report = []
+        async with aiohttp.ClientSession() as session:
+            jobs = []
+
+            # 1. Character birthday calendar — only publish when Shikimori returns dated records.
+            rubric = "anime_calendar"
+            if rubric not in done:
+                try:
+                    birthday = now.strftime("%m-%d")
+                    async with session.get("https://shikimori.one/api/people",
+                        params={"birthday": birthday, "limit": 10, "order": "popularity"},
+                        headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
+                        response.raise_for_status()
+                        people = await response.json(content_type=None)
+                    people = [p for p in people if isinstance(p, dict) and (p.get("russian") or p.get("name"))]
+                    if people:
+                        lines = [f"🎂 <b>АНИМЕ-КАЛЕНДАРЬ · {now.strftime('%d.%m')}</b>", "",
+                                 "Сегодня день рождения отмечают персонажи:"]
+                        for p in people[:8]:
+                            name = plain(p.get("russian") or p.get("name"))
+                            lines.append("• <b>" + html.escape(name) + "</b>")
+                        lines += ["", '<a href="https://shikimori.one">Источник: Shikimori</a>', "#АнимеКалендарь"]
+                        jobs.append((rubric, "anime", "\n".join(lines), None))
+                    else:
+                        report.append("Аниме-календарь — пропуск: Shikimori не вернул персонажей на эту дату.")
+                except Exception as exc:
+                    log.warning("Anime calendar rubric failed", exc_info=True)
+                    report.append("Аниме-календарь — ошибка источника: " + str(exc)[:120])
+            else:
+                report.append("Аниме-календарь — уже опубликовано сегодня.")
+
+            # 2. Weekly airing schedule.
+            rubric = "anime_week"
+            if rubric not in done:
+                caption = await build_anime_week(session, now, launch_issue=True)
+                if caption:
+                    jobs.append((rubric, "anime", caption, None))
+                else:
+                    report.append("Аниме-неделя — пропуск: AniList не вернул расписание.")
+            else:
+                report.append("Аниме-неделя — уже опубликовано сегодня.")
+
+            # 3. Studio feature: use a recent source item explicitly mentioning production/studios.
+            rubric = "studios"
+            if rubric not in done:
+                item = await _rubric_rss_item(session, re.compile(
+                    r"studio|animation studio|production committee|director|animator|production staff|студи|режисс|аниматор|производств", re.I))
+                if item:
+                    source, entry, title, summary, link = item
+                    body = (f"🏢 <b>ЗА КАДРОМ СТУДИЙ</b>\n\n<b>{html.escape(title[:220])}</b>\n\n"
+                            f"{html.escape(summary[:1000] or 'Источник сообщает подробности о производстве проекта.')}\n\n"
+                            f'<a href="{html.escape(link, quote=True)}">Читать первоисточник</a>\n'
+                            f"<i>Источник: {html.escape(source)}</i>\n#АнимеСтудии")
+                    jobs.append((rubric, "anime", body, image_url(entry)))
+                else:
+                    report.append("За кадром студий — пропуск: свежего подтверждённого материала не найдено.")
+            else:
+                report.append("За кадром студий — уже опубликовано сегодня.")
+
+            # 4. Manga radar.
+            rubric = "manga_radar"
+            if rubric not in done:
+                item = await _rubric_rss_item(session, re.compile(
+                    r"manga|manhwa|manhua|chapter|serialization|mangaka|манг|манхв|глава|том|серия", re.I))
+                if item:
+                    source, entry, title, summary, link = item
+                    body = (f"📚 <b>МАНГА-РАДАР</b>\n\n<b>{html.escape(title[:220])}</b>\n\n"
+                            f"{html.escape(summary[:1000] or 'Подробности события — в оригинальном материале.')}\n\n"
+                            f'<a href="{html.escape(link, quote=True)}">Первоисточник</a>\n'
+                            f"<i>Источник: {html.escape(source)}</i>\n#Манга #МангаРадар")
+                    jobs.append((rubric, "anime", body, image_url(entry)))
+                else:
+                    report.append("Манга-радар — пропуск: свежего подтверждённого события не найдено.")
+            else:
+                report.append("Манга-радар — уже опубликовано сегодня.")
+
+            # 5. Weekly ranking from a named, reproducible community source.
+            rubric = "weekly_ranking"
+            if rubric not in done:
+                try:
+                    caption = await _rubric_ranked_post(session, now)
+                    if caption:
+                        jobs.append((rubric, "anime", caption, None))
+                    else:
+                        report.append("Рейтинг недели — пропуск: источник не вернул список.")
+                except Exception as exc:
+                    log.warning("Weekly ranking rubric failed", exc_info=True)
+                    report.append("Рейтинг недели — ошибка источника: " + str(exc)[:120])
+            else:
+                report.append("Рейтинг недели — уже опубликовано сегодня.")
+
+            # 6. This-day-in-anime: require a verifiable anniversary item; never invent one.
+            rubric = "this_day"
+            if rubric not in done:
+                item = await _rubric_rss_item(session, re.compile(
+                    r"anniversary|years ago|on this day|announced on|памятн|годовщин|в этот день", re.I))
+                if item:
+                    source, entry, title, summary, link = item
+                    body = (f"⏳ <b>В ЭТОТ ДЕНЬ В АНИМЕ</b>\n\n<b>{html.escape(title[:220])}</b>\n\n"
+                            f"{html.escape(summary[:1000])}\n\n"
+                            f'<a href="{html.escape(link, quote=True)}">Первоисточник</a>\n'
+                            f"<i>Источник: {html.escape(source)}</i>\n#ЭтотДеньВАниме")
+                    jobs.append((rubric, "anime", body, image_url(entry)))
+                else:
+                    report.append("В этот день в аниме — пропуск: проверяемое событие для этой даты не найдено.")
+            else:
+                report.append("В этот день в аниме — уже опубликовано сегодня.")
+
+            # 7. Genre digest, generated from current Shikimori catalogue and rotation.
+            rubric = "genre_digest"
+            if rubric not in done:
+                result = await build_genre_digest(session, now)
+                if result:
+                    caption, photo, digest_key, selected, genre_ru = result
+                    jobs.append((rubric, "anime", caption, photo))
+                else:
+                    report.append("Жанровая подборка — пропуск: Shikimori не вернул достаточных данных.")
+            else:
+                report.append("Жанровая подборка — уже опубликовано сегодня.")
+
+            # 8. Regular news from the existing verified RSS collector.
+            rubric = "news"
+            if rubric not in done:
+                await collect_channel(session, "anime")
+                conn = db()
+                try:
+                    row = conn.execute(
+                        "SELECT caption,photo FROM queue WHERE channel='anime' AND status='pending' "
+                        "ORDER BY score DESC, created_at DESC LIMIT 1").fetchone()
+                finally:
+                    conn.close()
+                if row:
+                    jobs.append((rubric, "anime", row[0], row[1]))
+                else:
+                    report.append("Лента новостей — пропуск: свежая новость не прошла редакционный фильтр.")
+            else:
+                report.append("Лента новостей — уже опубликовано сегодня.")
+
+            for rubric, channel_key, caption, photo in jobs:
+                try:
+                    await publish_editorial(message.bot, CHANNELS[channel_key], caption, photo=photo, session=session)
+                    conn = db()
+                    try:
+                        conn.execute("INSERT OR IGNORE INTO rubric_publications VALUES (?,?,?)",
+                                     (day_key, rubric, datetime.now(timezone.utc).isoformat()))
+                        conn.commit()
+                    finally:
+                        conn.close()
+                    report.append(rubric + " — опубликовано.")
+                    await asyncio.sleep(1.2)
+                except Exception as exc:
+                    log.exception("Could not publish rubric %s", rubric)
+                    report.append(rubric + " — ошибка публикации: " + str(exc)[:140])
+
+        await message.answer("<b>Итог /publishallrubrics:</b>\n" + "\n".join("• " + html.escape(x) for x in report))
+
 async def test_translation(message):
     if not admin(message): return
     sample = "The second season of the anime has been officially announced. A new trailer reveals the October 2027 premiere."
@@ -1403,6 +1631,7 @@ async def main():
     dispatcher.message.register(sources, Command("sources"))
     dispatcher.message.register(testpost, Command("testpost"))
     dispatcher.message.register(test_rubrics, Command("testrubrics"))
+    dispatcher.message.register(publish_all_rubrics, Command("publishallrubrics"))
     dispatcher.message.register(test_translation, Command("testtranslation"))
     dispatcher.message.register(queue_command, Command("queue"))
     dispatcher.message.register(set_post_interval, Command("setpostinterval"))
