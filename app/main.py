@@ -271,13 +271,15 @@ async def poll(bot, key, session):
         return
     conn = db()
     try:
+        posted_total = 0
         for source, feed_url in FEEDS[key]:
-            posted = 0
+            if posted_total >= LIMIT:
+                break
             try:
                 feed = await asyncio.to_thread(feedparser.parse, feed_url)
                 if getattr(feed, "bozo", False):
                     log.warning("RSS parse warning for %s: %s", source, getattr(feed, "bozo_exception", None))
-                for entry in reversed(feed.entries):
+                for entry in feed.entries:
                     link = clean(entry.get("link", ""))
                     if not link or conn.execute("SELECT 1 FROM seen WHERE url=?", (link,)).fetchone():
                         continue
@@ -311,8 +313,8 @@ async def poll(bot, key, session):
                         continue
                     conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
                     conn.commit()
-                    posted += 1
-                    if posted >= LIMIT:
+                    posted_total += 1
+                    if posted_total >= LIMIT:
                         break
             except Exception:
                 log.exception("RSS source failed: %s", source)
