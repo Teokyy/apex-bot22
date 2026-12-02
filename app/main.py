@@ -593,7 +593,7 @@ async def collect_channel(session, key):
                 # Top-500 Shikimori anime receive an emergency-priority score.
                 # This is deliberately separate from the ordinary 0-100 editorial score.
                 if key == "anime":
-                    popularity_match = re.search(r"место №(\\d+)", anime_extra)
+                    popularity_match = re.search(r"место №(\d+)", anime_extra)
                     if popularity_match and int(popularity_match.group(1)) <= 500:
                         score = 200
                 trailer_link = await article_trailer_link(session, entry, link, original_title, original_summary)
