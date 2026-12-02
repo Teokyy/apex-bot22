@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import sqlite3
+from io import BytesIO
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
@@ -12,6 +13,8 @@ from urllib.parse import urlsplit, urlunsplit, urljoin
 
 import aiohttp
 import feedparser
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from aiogram.types import BufferedInputFile
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -228,6 +231,83 @@ async def page_image(session, link):
     except Exception:
         log.debug("Could not extract article image: %s", link, exc_info=True)
     return None
+
+
+def _cover_font(size, bold=False):
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+    ]
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
+async def editorial_cover(session, title, section="НОВОСТИ", source_url=None):
+    """Create a branded 16:9 AniMuds editorial cover for Telegram."""
+    width, height = 1280, 720
+    base = None
+    if source_url:
+        try:
+            async with session.get(source_url, headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
+                response.raise_for_status()
+                raw = await response.read()
+            base = Image.open(BytesIO(raw)).convert("RGB")
+            ratio = max(width / base.width, height / base.height)
+            base = base.resize((int(base.width * ratio), int(base.height * ratio)), Image.Resampling.LANCZOS)
+            left = (base.width - width) // 2
+            top = (base.height - height) // 2
+            base = base.crop((left, top, left + width, top + height)).filter(ImageFilter.GaussianBlur(2))
+        except Exception:
+            log.debug("Could not use source image for editorial cover", exc_info=True)
+    if base is None:
+        base = Image.new("RGB", (width, height))
+        px = base.load()
+        for y in range(height):
+            for x in range(width):
+                glow = max(0, 1 - (((x - 1020) / 850) ** 2 + ((y - 120) / 650) ** 2) ** 0.5)
+                px[x, y] = (int(8 + 22 * glow), int(13 + 28 * glow), int(27 + 54 * glow))
+    overlay = Image.new("RGBA", (width, height), (5, 8, 18, 115))
+    od = ImageDraw.Draw(overlay)
+    for y in range(height):
+        alpha = int(80 + 145 * (y / height))
+        od.line((0, y, width, y), fill=(4, 8, 18, alpha))
+    base = Image.alpha_composite(base.convert("RGBA"), overlay)
+    draw = ImageDraw.Draw(base)
+    accent = (154, 82, 205, 255)
+    draw.rounded_rectangle((62, 58, 1218, 662), radius=34, outline=(255,255,255,48), width=2)
+    draw.rounded_rectangle((94, 92, 370, 146), radius=18, fill=(142, 52, 186, 235))
+    draw.text((118, 103), "ANIMUDS  /  " + section.upper(), font=_cover_font(22, True), fill=(255,255,255,255))
+    draw.text((96, 540), "АНИМЕ • НОВОСТИ • КУЛЬТУРА", font=_cover_font(19, True), fill=(218,205,232,255))
+    draw.line((96, 520, 1184, 520), fill=(194, 110, 224, 230), width=3)
+
+    # Wrap title to a maximum of three editorial lines.
+    words = plain(title).split()
+    font = _cover_font(66, True)
+    lines, current = [], ""
+    max_width = 1060
+    for word in words:
+        test = (current + " " + word).strip()
+        if draw.textbbox((0,0), test, font=font)[2] <= max_width:
+            current = test
+        else:
+            if current: lines.append(current)
+            current = word
+        if len(lines) == 3:
+            break
+    if current and len(lines) < 3:
+        lines.append(current)
+    while len(lines) > 3:
+        lines.pop()
+    y = 250 if len(lines) == 1 else (220 if len(lines) == 2 else 185)
+    for line in lines:
+        draw.text((96, y), line, font=font, fill=(255,255,255,255), stroke_width=1, stroke_fill=(0,0,0,120))
+        y += 82
+    out = BytesIO()
+    base.convert("RGB").save(out, format="JPEG", quality=88, optimize=True)
+    return BufferedInputFile(out.getvalue(), filename="animuds-editorial.jpg")
 
 def score_news(channel, title, summary):
     text = (title + " " + summary).lower()
@@ -1004,7 +1084,8 @@ async def anime_week_worker(bot, session):
             if due and last_key != issue_key and not PAUSED["anime"]:
                 caption = await build_anime_week(session, now, launch_issue=is_launch_day)
                 if caption:
-                    sent = await bot.send_message(CHANNELS["anime"], caption, disable_web_page_preview=True)
+                    cover = await editorial_cover(session, "Аниме-неделя", "РАСПИСАНИЕ")
+                    sent = await bot.send_photo(CHANNELS["anime"], photo=cover, caption=caption, disable_notification=False)
                     conn = db()
                     try:
                         set_setting(conn, "last_anime_week_issue", issue_key)
@@ -1035,10 +1116,11 @@ async def genre_digest_worker(bot, session):
                     result = await build_genre_digest(session, now)
                     if result:
                         caption, photo, digest_key, selected, genre_ru = result
-                        if photo and len(caption) <= 1024:
-                            await bot.send_photo(CHANNELS["anime"], photo=photo, caption=caption)
+                        cover = await editorial_cover(session, f"Подборка: {genre_ru}", "ПОДБОРКА", photo)
+                        if len(caption) <= 1024:
+                            await bot.send_photo(CHANNELS["anime"], photo=cover, caption=caption)
                         else:
-                            await bot.send_message(CHANNELS["anime"], caption, disable_web_page_preview=False)
+                            await bot.send_photo(CHANNELS["anime"], photo=cover, caption=caption[:1000])
                         conn = db()
                         try:
                             published_at = datetime.now(timezone.utc).isoformat()
@@ -1108,18 +1190,18 @@ async def publish_one(bot):
         if not row: return
         item_id, url, key, caption, photo = row
         try:
-            if photo:
-                try:
-                    if len(caption) <= 1024:
-                        await bot.send_photo(CHANNELS[key], photo=photo, caption=caption)
-                    else:
-                        await bot.send_photo(CHANNELS[key], photo=photo)
-                        await bot.send_message(CHANNELS[key], caption, disable_web_page_preview=False)
-                except Exception:
-                    log.exception("Photo send failed; fallback to link preview")
-                    await bot.send_message(CHANNELS[key], caption, disable_web_page_preview=False)
-            else:
-                await bot.send_message(CHANNELS[key], caption, disable_web_page_preview=False)
+            try:
+                cover = await editorial_cover(session, title, "НОВОСТИ" if key == "anime" else "ИГРЫ", photo)
+                if len(caption) <= 1024:
+                    await bot.send_photo(CHANNELS[key], photo=cover, caption=caption)
+                else:
+                    await bot.send_photo(CHANNELS[key], photo=cover)
+                    await bot.send_message(CHANNELS[key], caption, disable_web_page_preview=True)
+            except Exception:
+                log.exception("Editorial cover failed; fallback to source image/text")
+                if photo:
+                    await bot.send_photo(CHANNELS[key], photo=photo)
+                await bot.send_message(CHANNELS[key], caption, disable_web_page_preview=True)
         except Exception:
             log.exception("Publish failed: %s", url)
             return
