@@ -197,6 +197,19 @@ def score_news(channel, title, summary):
     if len(title) < 18: score -= 8
     return max(0, min(100, score))
 
+def relevant_anime(title, summary):
+    return score_news("anime", title, summary) > 0
+
+def entry_age_hours(entry):
+    parsed = entry.get("published_parsed") or entry.get("updated_parsed")
+    if not parsed:
+        return None
+    try:
+        published = datetime(*parsed[:6], tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - published).total_seconds() / 3600
+    except (TypeError, ValueError, OverflowError):
+        return None
+
 def slug_tag(value):
     value = plain(value)
     value = re.sub(r"[^A-Za-zА-Яа-яЁё0-9]", "", value)
@@ -237,7 +250,7 @@ def classify_anime(title, summary):
 
 def format_caption(channel, source, title, summary, original_title, link):
     if channel == "anime":
-        category = classify_anime(original_title, summary)
+        category = classify_anime(original_title, summary)[0]
     else:
         category = "🎮 ИГРОВЫЕ НОВОСТИ"
     tags = extract_tags(channel, original_title, title)
@@ -257,6 +270,10 @@ async def collect_channel(session, key):
                     link = clean(entry.get("link", ""))
                     if not link or conn.execute("SELECT 1 FROM seen WHERE url=?", (link,)).fetchone():
                         continue
+                    age_hours = entry_age_hours(entry)
+                    if age_hours is not None and age_hours > 48:
+                        conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
+                        continue
                     title = plain(entry.get("title"))
                     summary = plain(entry.get("summary") or entry.get("description"))
                     score = score_news(key, title, summary)
@@ -275,7 +292,8 @@ async def collect_channel(session, key):
                 summary = await translate_ru(session, original_summary[:900]) if original_summary else ""
                 caption = format_caption(key, source, title, summary, original_title, link)
                 photo = image_url(entry) or await page_image(session, link)
-                published = entry.get("published", "") or entry.get("updated", "")
+                parsed_date = entry.get("published_parsed") or entry.get("updated_parsed")
+                published = datetime(*parsed_date[:6], tzinfo=timezone.utc).isoformat() if parsed_date else ""
                 conn.execute("""INSERT OR IGNORE INTO queue
                     (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status)
                     VALUES (?,?,?,?,?,?,?,?,?,?, 'pending')""",
