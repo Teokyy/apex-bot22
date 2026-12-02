@@ -26,7 +26,7 @@ DB = os.getenv("DATABASE_PATH", "/data/news.db")
 POLL_INTERVAL = max(5, int(os.getenv("POLL_INTERVAL_MINUTES", "10")))
 POST_INTERVAL = max(1, int(os.getenv("POST_INTERVAL_MINUTES", "5")))
 MAX_PER_FEED = max(3, int(os.getenv("MAX_POSTS_PER_FEED", "12")))
-DAILY_CAP = max(1, int(os.getenv("MAX_POSTS_PER_DAY_PER_CHANNEL", "12")))
+DAILY_CAP = 0  # Unlimited daily publishing; pacing is controlled by POST_INTERVAL_MINUTES.
 TRANSLATE = os.getenv("TRANSLATE_TO_RUSSIAN", "true").lower() not in ("0", "false", "no")
 HTTP_TIMEOUT = aiohttp.ClientTimeout(total=25, connect=10)
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; NewsMuds/1.0; +https://github.com/Teokyy/apex-bot22)"}
@@ -345,8 +345,6 @@ async def publish_one(bot):
         row = None
         for key in order:
             if PAUSED[key]: continue
-            posted_today = conn.execute("SELECT COUNT(*) FROM queue WHERE channel=? AND status='posted' AND posted_at>=?", (key, now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat())).fetchone()[0]
-            if posted_today >= DAILY_CAP: continue
             row = conn.execute("SELECT id,url,channel,caption,photo FROM queue WHERE status='pending' AND channel=? AND (published_at='' OR published_at IS NULL OR published_at>=?) ORDER BY score DESC, created_at ASC LIMIT 1", (key, (now - timedelta(hours=48)).isoformat())).fetchone()
             conn.execute("UPDATE queue SET status='expired' WHERE channel=? AND status='pending' AND published_at<>'' AND published_at IS NOT NULL AND published_at<?", (key, (now - timedelta(hours=48)).isoformat()))
             conn.commit()
@@ -399,8 +397,8 @@ async def status(message):
     conn = db()
     try:
         await message.answer(
-            f"AniMuds: {'пауза' if PAUSED['anime'] else 'активен'} · очередь {pending_count(conn,'anime')} · сегодня {conn.execute("SELECT COUNT(*) FROM queue WHERE channel='anime' AND status='posted' AND posted_at>=?",(datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0).isoformat(),)).fetchone()[0]}/{DAILY_CAP}\n"
-            f"GameMuds: {'пауза' if PAUSED['gaming'] else 'активен'} · очередь {pending_count(conn,'gaming')} · сегодня {conn.execute("SELECT COUNT(*) FROM queue WHERE channel='gaming' AND status='posted' AND posted_at>=?",(datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0).isoformat(),)).fetchone()[0]}/{DAILY_CAP}\n"
+            f"AniMuds: {'пауза' if PAUSED['anime'] else 'активен'} · очередь {pending_count(conn,'anime')} · сегодня без лимита/{DAILY_CAP}\n"
+            f"GameMuds: {'пауза' if PAUSED['gaming'] else 'активен'} · очередь {pending_count(conn,'gaming')} · сегодня без лимита/{DAILY_CAP}\n"
             f"Сбор: раз в {POLL_INTERVAL} мин. · Публикация: раз в {POST_INTERVAL} мин. · Перевод: {'включён' if TRANSLATE else 'выключен'}"
         )
     finally: conn.close()
