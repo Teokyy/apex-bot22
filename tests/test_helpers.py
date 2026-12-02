@@ -1,45 +1,57 @@
 import unittest
 
-from app.main import clean, plain, relevant_anime, classify_anime, is_russian
+from app.main import (
+    clean, plain, relevant_anime, classify_anime, is_russian,
+    score_news, extract_tags, entry_age_hours,
+)
 
 
 class NewsMudsTests(unittest.TestCase):
     def test_clean_removes_tracking_parameters(self):
-        self.assertEqual(
-            clean("https://Example.com/news/?utm_source=x#top"),
-            "https://example.com/news",
-        )
+        self.assertEqual(clean("https://Example.com/news/?utm_source=x#top"), "https://example.com/news")
 
     def test_plain_removes_html_and_normalizes_whitespace(self):
         self.assertEqual(plain("<b>News</b>   body"), "News body")
 
     def test_announcement_is_relevant(self):
-        self.assertTrue(relevant_anime(
-            "New anime adaptation announced for popular manga",
-            "The TV anime will premiere in October.",
-        ))
+        self.assertTrue(relevant_anime("New anime adaptation announced for popular manga", "The TV anime will premiere in October."))
 
     def test_review_is_filtered(self):
-        self.assertFalse(relevant_anime(
-            "Anime episode 4 review",
-            "Our impressions and recap.",
-        ))
+        self.assertFalse(relevant_anime("Anime episode 4 review", "Our impressions and recap."))
 
     def test_merch_is_filtered(self):
-        self.assertFalse(relevant_anime(
-            "New anime figure announced",
-            "A collectible figure goes on sale.",
-        ))
+        self.assertFalse(relevant_anime("New anime figure announced", "A collectible figure goes on sale."))
 
     def test_manga_is_classified(self):
-        self.assertEqual(
-            classify_anime("New manga gets final chapter", ""),
-            ("📚 МАНГА", "#Манга"),
-        )
+        self.assertEqual(classify_anime("New manga gets final chapter", ""), ("📚 МАНГА", "#Манга"))
 
     def test_russian_detection(self):
         self.assertTrue(is_russian("Новый сезон официально анонсирован"))
         self.assertFalse(is_russian("New season officially announced"))
+
+    def test_high_value_game_announcement_scores(self):
+        self.assertGreaterEqual(score_news("gaming", "New RPG sequel officially announced with first trailer", "The new game gets a release date."), 70)
+
+    def test_game_review_and_discount_are_filtered(self):
+        self.assertEqual(score_news("gaming", "Our review of the latest PC game", "A detailed review and benchmark."), 0)
+        self.assertEqual(score_news("gaming", "Steam discount sale this weekend", "Huge discount on games."), 0)
+
+    def test_game_hashtag_contains_franchise(self):
+        tags = extract_tags("gaming", "Cyberpunk 2077 expansion release date announced", "Дата выхода дополнения")
+        self.assertIn("#Cyberpunk2077", tags)
+        self.assertIn("#Релиз", tags)
+
+    def test_anime_hashtag_contains_series(self):
+        tags = extract_tags("anime", "Frieren Season 2 officially announced", "Второй сезон Фрирен")
+        self.assertIn("#Frieren", tags)
+        self.assertIn("#Аниме", tags)
+
+    def test_stale_item_age(self):
+        from datetime import datetime, timezone, timedelta
+        from time import gmtime
+        old = (datetime.now(timezone.utc) - timedelta(days=3)).timetuple()
+        self.assertGreater(entry_age_hours({"published_parsed": old}), 48)
+        self.assertIsNone(entry_age_hours({}))
 
 
 if __name__ == "__main__":
