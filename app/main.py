@@ -60,8 +60,11 @@ def db():
         id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE NOT NULL, channel TEXT NOT NULL,
         caption TEXT NOT NULL, photo TEXT, score INTEGER NOT NULL DEFAULT 0,
         title TEXT NOT NULL, tags TEXT, source TEXT, published_at TEXT,
-        created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
+        created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', posted_at TEXT
     )""")
+    queue_columns = {row[1] for row in conn.execute("PRAGMA table_info(queue)").fetchall()}
+    if "posted_at" not in queue_columns:
+        conn.execute("ALTER TABLE queue ADD COLUMN posted_at TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_queue_pending ON queue(status, score DESC, created_at ASC)")
     conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     conn.commit()
@@ -342,9 +345,11 @@ async def publish_one(bot):
         row = None
         for key in order:
             if PAUSED[key]: continue
-            posted_today = conn.execute("SELECT COUNT(*) FROM seen WHERE channel=? AND posted>=?", (key, now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat())).fetchone()[0]
+            posted_today = conn.execute("SELECT COUNT(*) FROM queue WHERE channel=? AND status='posted' AND posted_at>=?", (key, now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat())).fetchone()[0]
             if posted_today >= DAILY_CAP: continue
-            row = conn.execute("SELECT id,url,channel,caption,photo FROM queue WHERE status='pending' AND channel=? ORDER BY score DESC, created_at ASC LIMIT 1", (key,)).fetchone()
+            row = conn.execute("SELECT id,url,channel,caption,photo FROM queue WHERE status='pending' AND channel=? AND (published_at='' OR published_at IS NULL OR published_at>=?) ORDER BY score DESC, created_at ASC LIMIT 1", (key, (now - timedelta(hours=48)).isoformat())).fetchone()
+            conn.execute("UPDATE queue SET status='expired' WHERE channel=? AND status='pending' AND published_at<>'' AND published_at IS NOT NULL AND published_at<?", (key, (now - timedelta(hours=48)).isoformat()))
+            conn.commit()
             if row: break
         if not row: return
         item_id, url, key, caption, photo = row
@@ -360,7 +365,7 @@ async def publish_one(bot):
             log.exception("Publish failed: %s", url)
             return
         stamp = now.isoformat()
-        conn.execute("UPDATE queue SET status='posted' WHERE id=?", (item_id,))
+        conn.execute("UPDATE queue SET status='posted', posted_at=? WHERE id=?", (stamp, item_id))
         conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (url, key, stamp))
         set_setting(conn, "last_post_at", stamp)
         set_setting(conn, "last_channel", key)
