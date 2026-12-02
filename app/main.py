@@ -37,6 +37,9 @@ FEEDS = {
         ("Anime News Network", "https://www.animenewsnetwork.com/news/rss.xml?ann-edition=w"),
         ("MyAnimeList", "https://myanimelist.net/rss/news.xml"),
         ("Anime Corner", "https://animecorner.me/feed/"),
+        # Japanese-language anime and manga news
+        ("AnimeAnime.jp (日本語)", "https://animeanime.jp/rss/index.rdf"),
+        ("Comic Natalie (日本語)", "https://natalie.mu/comic/feed/news"),
     ],
     "gaming": [
         ("Gematsu", "https://www.gematsu.com/feed"),
@@ -44,9 +47,9 @@ FEEDS = {
         ("Steam", "https://store.steampowered.com/feeds/news.xml"),
     ],
 }
-ANIME_INCLUDE = re.compile(r"\b(anime|manga|manhwa|manhua|tv anime|anime film|anime movie|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|release date|airs|airing|debut|trailer|teaser|pv\b|promo|new video|cast|staff|visual|key visual|theme song|opening theme|ending theme|final chapter|serialization|serialized|manga creator|hiatus|returns to|resumes|volume \d+|film reveals|movie reveals)\b|announc\w*|adapt\w*|premier\w*", re.I)
-ANIME_EXCLUDE = re.compile(r"\b(review|reviews|episode \d+|recap|impressions|figure|figures|merch|merchandise|collaboration cafe|giveaway|sale|discount|ranking|poll|survey|gameplay|video game|mobile game|game launches|cosplay|fan art|fanart|advertisement|sponsored|box set|blu-ray sale|dvd sale|soundtrack release)\b", re.I)
-ANIME_STRONG = re.compile(r"\b(new season|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|gets a tv anime|anime adaptation|adaptation|release date|debut|trailer|teaser|new video|cast|staff|key visual|anime film|anime movie|final chapter|manga returns|resumes serialization)\b|announc\w*|adapt\w*|premier\w*", re.I)
+ANIME_INCLUDE = re.compile(r"\b(anime|manga|manhwa|manhua|tv anime|anime film|anime movie|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|release date|airs|airing|debut|trailer|teaser|pv\b|promo|new video|cast|staff|visual|key visual|theme song|opening theme|ending theme|final chapter|serialization|serialized|manga creator|hiatus|returns to|resumes|volume \d+|film reveals|movie reveals)\b|announc\w*|adapt\w*|premier\w*|アニメ|漫画|マンガ|放送|公開|発表|制作|第[二三四五六七八九十0-9]+期|予告|キャスト|声優|ビジュアル|主題歌|最終回|連載|休載|再開", re.I)
+ANIME_EXCLUDE = re.compile(r"\b(review|reviews|episode \d+|recap|impressions|figure|figures|merch|merchandise|collaboration cafe|giveaway|sale|discount|ranking|poll|survey|gameplay|video game|mobile game|game launches|cosplay|fan art|fanart|advertisement|sponsored|box set|blu-ray sale|dvd sale|soundtrack release)\b|グッズ|フィギュア|発売|プレゼント|キャンペーン|コラボカフェ|コスプレ|ランキング|アンケート|セール", re.I)
+ANIME_STRONG = re.compile(r"\b(new season|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|gets a tv anime|anime adaptation|adaptation|release date|debut|trailer|teaser|new video|cast|staff|key visual|anime film|anime movie|final chapter|manga returns|resumes serialization)\b|announc\w*|adapt\w*|premier\w*|アニメ|漫画|マンガ|放送|公開|発表|制作|第[二三四五六七八九十0-9]+期|予告|キャスト|声優|ビジュアル|主題歌|最終回|連載|休載|再開", re.I)
 GAME_EXCLUDE = re.compile(r"\b(review|reviews|攻略|guide|walkthrough|cosplay|merch|merchandise|giveaway|discount|sale|deal|coupon|mod roundup|screenshot gallery|opinion|rumou?r roundup|weekly recap|patch notes|hotfix|minor update|driver update|hardware review|benchmark)\b", re.I)
 GAME_STRONG = re.compile(r"\b(announc\w*|reveal\w*|unveil\w*|release date|launch\w*| 출시|launches|out now|available now|early access|major update|expansion|dlc|trailer|teaser|gameplay reveal|new game|remake|remaster|sequel|world premiere|showcase|acquisition|shut down|shutdown|delayed|延期|esports|tournament|championship)\b", re.I)
 GAME_INCLUDE = re.compile(r"\b(game|gaming|pc|playstation|xbox|nintendo|steam|dlc|expansion|esports|tournament|studio|developer|publisher|trailer|release|update|patch|remake|remaster|sequel)\b", re.I)
@@ -90,6 +93,9 @@ def plain(value):
     return re.sub(r"\s+", " ", value).strip()
 
 def is_russian(text):
+    # Japanese kana/kanji must never be mistaken for an already-translated title.
+    if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", text or ""):
+        return False
     letters = re.findall(r"[A-Za-zА-Яа-яЁё]", text or "")
     if not letters:
         return True
@@ -109,10 +115,11 @@ async def google_translate(session, text):
     return translated
 
 async def mymemory_translate(session, text):
+    source_lang = "ja" if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", text) else "en"
     chunks = [text[i:i + 450] for i in range(0, len(text), 450)]
     result = []
     for chunk in chunks:
-        async with session.get("https://api.mymemory.translated.net/get", params={"q": chunk, "langpair": "en|ru"}, headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
+        async with session.get("https://api.mymemory.translated.net/get", params={"q": chunk, "langpair": f"{source_lang}|ru"}, headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
             response.raise_for_status()
             data = await response.json(content_type=None)
         translated = html.unescape(data.get("responseData", {}).get("translatedText", "")).strip()
@@ -169,6 +176,10 @@ async def page_image(session, link):
 
 def score_news(channel, title, summary):
     text = (title + " " + summary).lower()
+    # Gaming feeds are already topic-specific: publish all gaming coverage,
+    # regardless of article format or editorial importance.
+    if channel == "gaming":
+        return 50
     if channel == "anime":
         if ANIME_EXCLUDE.search(text) or not ANIME_INCLUDE.search(text) or not ANIME_STRONG.search(title + " " + summary):
             return 0
