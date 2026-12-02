@@ -900,7 +900,9 @@ async def build_genre_digest(session, local_date):
                   '<a href="https://shikimori.one">Источник данных: Shikimori</a>']
         caption = "\n".join(lines)
         photo = next((anime_poster_url(x) for x in popular + hidden if anime_poster_url(x)), None)
-        return caption, photo, f"genre-digest:{local_date.date().isoformat()}"
+        selected = [(int(x.get("id") or 0), "popular") for x in popular]
+        selected += [(int(x.get("id") or 0), "hidden") for x in hidden]
+        return caption, photo, f"genre-digest:{local_date.date().isoformat()}", selected, genre_ru
     except Exception:
         log.exception("Could not build daily genre digest for %s", genre_ru)
         return None
@@ -920,17 +922,22 @@ async def genre_digest_worker(bot, session):
                 if last_date != date_key:
                     result = await build_genre_digest(session, now)
                     if result:
-                        caption, photo, digest_key = result
+                        caption, photo, digest_key, selected, genre_ru = result
                         if photo and len(caption) <= 1024:
                             await bot.send_photo(CHANNELS["anime"], photo=photo, caption=caption)
                         else:
                             await bot.send_message(CHANNELS["anime"], caption, disable_web_page_preview=False)
                         conn = db()
                         try:
+                            published_at = datetime.now(timezone.utc).isoformat()
+                            conn.executemany(
+                                "INSERT OR REPLACE INTO genre_digest_history (anime_id,genre,section,published_at) VALUES (?,?,?,?)",
+                                [(anime_id, genre_ru, section, published_at) for anime_id, section in selected])
                             set_setting(conn, "last_genre_digest_date", date_key)
+                            conn.commit()
                         finally:
                             conn.close()
-                        log.info("Published daily anime genre digest: %s", digest_key)
+                        log.info("Published daily anime genre digest: %s (%d titles)", digest_key, len(selected))
             await asyncio.sleep(45)
         except asyncio.CancelledError:
             raise
