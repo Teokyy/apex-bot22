@@ -52,12 +52,12 @@ PAUSED = {"anime": False, "gaming": False}
 ANIME_INCLUDE = re.compile(
     r"\b(anime|manga|manhwa|manhua|tv anime|anime film|anime movie|"
     r"season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|"
-    r"premiere|debut|release date|airs|airing|"
-    r"announc|adaptation|adapted|gets a tv anime|"
+    r"release date|airs|airing|debut|"
     r"trailer|teaser|pv\b|promo|new video|"
     r"cast|staff|visual|key visual|theme song|opening theme|ending theme|"
     r"final chapter|last chapter|serialization|serialized|manga creator|"
-    r"hiatus|returns to|resumes|volume \d+|film reveals|movie reveals)\b",
+    r"hiatus|returns to|resumes|volume \d+|film reveals|movie reveals)\b|"
+    r"announc\w*|adapt\w*|premier\w*",
     re.I,
 )
 ANIME_EXCLUDE = re.compile(
@@ -70,12 +70,12 @@ ANIME_EXCLUDE = re.compile(
     re.I,
 )
 ANIME_STRONG = re.compile(
-    r"\b(announc|new season|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|"
+    r"\b(new season|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|"
     r"gets a tv anime|anime adaptation|adaptation|"
-    r"release date|premiere|debut|"
-    r"trailer|teaser|new video|"
+    r"release date|debut|trailer|teaser|new video|"
     r"cast|staff|key visual|anime film|anime movie|"
-    r"final chapter|manga returns|resumes serialization)\b",
+    r"final chapter|manga returns|resumes serialization)\b|"
+    r"announc\w*|adapt\w*|premier\w*",
     re.I,
 )
 
@@ -120,6 +120,8 @@ async def google_translate(session, text):
     translated = "".join(part[0] for part in data[0] if part and isinstance(part[0], str)).strip()
     if not translated:
         raise ValueError("Google Translate returned empty text")
+    if len(re.findall(r"[A-Za-z]{3,}", text)) >= 3 and len(text) > 35 and not is_russian(translated):
+        raise ValueError("Google Translate did not return Russian text")
     return translated
 
 async def mymemory_translate(session, text):
@@ -136,7 +138,7 @@ async def mymemory_translate(session, text):
             data = await response.json(content_type=None)
         result = data.get("responseData", {}).get("translatedText", "")
         result = html.unescape(result).strip()
-        if not result or data.get("responseStatus") != 200:
+            if not result or int(data.get("responseStatus", 0)) != 200:
             raise ValueError("MyMemory translation failed")
         translated.append(result)
     return " ".join(translated)
@@ -167,7 +169,9 @@ def image_url(entry):
     for item in entry.get("enclosures", []) or []:
         if item.get("href") and (item.get("type", "").startswith("image/") or re.search(r"\.(jpg|jpeg|png|webp)(\?|$)", item["href"], re.I)):
             candidates.append(item["href"])
-    raw = entry.get("summary") or entry.get("description") or entry.get("content", [{}])[0].get("value", "")
+    contents = entry.get("content") or []
+    content_text = contents[0].get("value", "") if contents else ""
+    raw = entry.get("summary") or entry.get("description") or content_text
     match = re.search(r"""<img[^>]+src=["']([^"']+)""", str(raw), re.I)
     if match:
         candidates.append(match.group(1))
@@ -223,12 +227,12 @@ async def format_anime_post(session, source, entry):
     original_title = plain(entry.get("title")) or "Новость об аниме"
     original_summary = plain(entry.get("summary") or entry.get("description"))
     title = await translate_ru(session, original_title)
-    summary = await translate_ru(session, original_summary[:1400]) if original_summary else ""
+    summary = await translate_ru(session, original_summary[:900]) if original_summary else ""
     if not summary:
         summary = "Появилась новая информация. Подробности — в оригинальном материале."
     category, hashtag = classify_anime(original_title, original_summary)
-    title = html.escape(title[:220])
-    summary = html.escape(summary[:700])
+    title = html.escape(title[:180])
+    summary = html.escape(summary[:480])
     link = html.escape(clean(entry.get("link", "")), quote=True)
     # Native Telegram editorial structure: short rubric, headline, concise lead,
     # topic hashtags, and a clearly attributed source link.
@@ -248,7 +252,7 @@ async def format_gaming_post(session, source, entry):
     original_title = plain(entry.get("title")) or "Игровая новость"
     original_summary = plain(entry.get("summary") or entry.get("description"))
     title = await translate_ru(session, original_title)
-    summary = await translate_ru(session, original_summary[:1200]) if original_summary else "Подробности — в оригинальном материале."
+    summary = await translate_ru(session, original_summary[:900]) if original_summary else "Подробности — в оригинальном материале."
     link = html.escape(clean(entry.get("link", "")), quote=True)
     caption = (
         f"<b>🎮 ИГРОВЫЕ НОВОСТИ</b>\n\n"
@@ -394,7 +398,8 @@ async def test_translation(message):
         return
     sample = "The second season of the anime has been officially announced. A new trailer reveals the October 2027 premiere."
     try:
-        result = await translate_ru(message.bot.session, sample)
+        async with aiohttp.ClientSession() as session:
+            result = await translate_ru(session, sample)
         await message.answer("<b>Проверка перевода:</b>\n" + html.escape(result))
     except Exception as exc:
         log.exception("Translation test failed")
