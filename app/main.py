@@ -120,6 +120,11 @@ def db():
         conn.execute("ALTER TABLE queue ADD COLUMN posted_at TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_queue_pending ON queue(status, score DESC, created_at ASC)")
     conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS genre_digest_history (
+        anime_id INTEGER PRIMARY KEY, genre TEXT NOT NULL, section TEXT NOT NULL,
+        published_at TEXT NOT NULL
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_genre_digest_history ON genre_digest_history(section, published_at)")
     conn.commit()
     return conn
 
@@ -838,18 +843,44 @@ async def build_genre_digest(session, local_date):
         popular_pool = sorted(
             (x for x in items if 0 < int(x.get("popularity") or 0) <= 5000),
             key=lambda x: int(x.get("popularity") or 999999))
-        popular_ids = {int(x.get("id") or 0) for x in popular_pool[:5]}
+        popular_ids = {int(x.get("id") or 0) for x in popular_pool}
         hidden_pool = sorted(
             (x for x in items if int(x.get("popularity") or 0) > 5000
              and int(x.get("id") or 0) not in popular_ids
              and float(x.get("score") or 0) >= GENRE_DIGEST_MIN_SCORE),
             key=lambda x: (-float(x.get("score") or 0), -int(x.get("popularity") or 0)))
-        day_offset = local_date.date().toordinal() % 3
-        def rotated(pool):
-            if not pool: return []
-            start = (day_offset * 5) % len(pool)
-            return (pool + pool)[start:start + min(5, len(pool))]
-        popular, hidden = rotated(popular_pool), rotated(hidden_pool)
+
+        history_conn = db()
+        try:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
+            recent = {
+                section: {int(row[0]) for row in history_conn.execute(
+                    "SELECT anime_id FROM genre_digest_history WHERE section=? AND published_at>=?",
+                    (section, cutoff)).fetchall()}
+                for section in ("popular", "hidden")
+            }
+            all_history = {
+                (section, int(row[0])): row[1] for section in ("popular", "hidden")
+                for row in history_conn.execute(
+                    "SELECT anime_id, published_at FROM genre_digest_history WHERE section=?",
+                    (section,)).fetchall()
+            }
+        finally:
+            history_conn.close()
+
+        def choose_fresh(pool, section):
+            fresh = [x for x in pool if int(x.get("id") or 0) not in recent[section]]
+            selected = fresh[:5]
+            if len(selected) < 5:
+                remaining = [x for x in pool if x not in selected]
+                remaining.sort(key=lambda x: all_history.get((section, int(x.get("id") or 0)), ""))
+                selected.extend(remaining[:5-len(selected)])
+            return selected
+
+        popular = choose_fresh(popular_pool, "popular")
+        popular_ids = {int(x.get("id") or 0) for x in popular}
+        hidden_pool = [x for x in hidden_pool if int(x.get("id") or 0) not in popular_ids]
+        hidden = choose_fresh(hidden_pool, "hidden")
         if not popular and not hidden: return None
         lines = [f"🎯 <b>АНИМЕ-ПОДБОРКА: {html.escape(genre_ru.upper())}</b>",
                  f"<i>Жанр дня · {local_date.strftime('%d.%m.%Y')}</i>", "",
