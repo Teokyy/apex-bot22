@@ -77,7 +77,7 @@ def image_url(entry):
   if item.get('href') and (item.get('type','').startswith('image/') or re.search(r'\\.(jpg|jpeg|png|webp)(\\?|$)',item['href'],re.I)):
    candidates.append(item['href'])
  raw=entry.get('summary') or entry.get('description') or ''
- match=re.search(r'<img[^>]+src=[\\"\\']([^\\"\\']+)',raw,re.I)
+ match=re.search(r"""<img[^>]+src=["']([^"']+)""",raw,re.I)
  if match: candidates.append(match.group(1))
  for candidate in candidates:
   if candidate.startswith('//'): candidate='https:'+candidate
