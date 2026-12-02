@@ -959,7 +959,7 @@ async def anime_week_worker(bot, session):
             finally:
                 conn.close()
             # One launch issue on the first enabled run date, then every Monday.
-            launch_key = os.getenv("ANIME_WEEK_LAUNCH_DATE", "").strip()
+            launch_key = os.getenv("ANIME_WEEK_LAUNCH_DATE", "2026-12-03").strip()
             is_launch_day = bool(launch_key and date_key == launch_key)
             due = monday or is_launch_day
             issue_key = "launch:" + date_key if is_launch_day else "monday:" + date_key
