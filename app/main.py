@@ -1002,6 +1002,8 @@ async def build_anime_week(session, now, launch_issue=False):
                 title { romaji english native }
                 siteUrl
                 format
+                popularity
+                averageScore
               }
             }
           }
@@ -1029,12 +1031,19 @@ async def build_anime_week(session, now, launch_issue=False):
                 episode = int(item.get("episode") or 0)
             except (KeyError, TypeError, ValueError, OSError):
                 continue
-            entries.append((dt, title, episode, media.get("siteUrl")))
+            entries.append((dt, title, episode, media.get("siteUrl"), int(media.get("popularity") or 0)))
 
         if not entries:
             log.warning("Anime week skipped: AniList returned no airing schedule for the next 7 days")
             return None
 
+        by_day = {}
+        for entry in entries:
+            by_day.setdefault(entry[0].date(), []).append(entry)
+        entries = []
+        for day_entries in by_day.values():
+            day_entries.sort(key=lambda row: row[4], reverse=True)
+            entries.extend(day_entries[:2])
         entries.sort(key=lambda row: (row[0], row[1].casefold()))
         weekdays = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
         heading = "🚀 <b>АНИМЕ-НЕДЕЛЯ</b>" if launch_issue else "📅 <b>АНИМЕ-НЕДЕЛЯ</b>"
@@ -1046,7 +1055,7 @@ async def build_anime_week(session, now, launch_issue=False):
             ""
         ]
         current_day = None
-        for dt, title, episode, url in entries:
+        for dt, title, episode, url, _popularity in entries:
             if dt.date() != current_day:
                 current_day = dt.date()
                 lines.append(f"🗓 <b>{weekdays[dt.weekday()].capitalize()}, {dt.strftime('%d.%m')}</b>")
@@ -1154,14 +1163,14 @@ async def collect_worker(session):
 def pending_count(conn, channel):
     return conn.execute("SELECT COUNT(*) FROM queue WHERE status='pending' AND channel=?", (channel,)).fetchone()[0]
 
-async def publish_one(bot):
+async def publish_one(bot, session):
     conn = db()
     try:
         now = datetime.now(timezone.utc)
         last = setting(conn, "last_post_at", "")
         # Emergency items (top-500 anime) bypass the ordinary two-minute cooldown.
         urgent_row = conn.execute(
-            "SELECT id,url,channel,caption,photo FROM queue "
+            "SELECT id,url,channel,caption,photo,title FROM queue "
             "WHERE status='pending' AND score>=200 AND (published_at='' OR published_at IS NULL OR published_at>=?) "
             "ORDER BY score DESC, created_at ASC LIMIT 1",
             ((now - timedelta(hours=48)).isoformat(),)
@@ -1183,12 +1192,12 @@ async def publish_one(bot):
             row = None
             for key in order:
                 if PAUSED[key]: continue
-                row = conn.execute("SELECT id,url,channel,caption,photo FROM queue WHERE status='pending' AND channel=? AND (published_at='' OR published_at IS NULL OR published_at>=?) ORDER BY score DESC, created_at ASC LIMIT 1", (key, (now - timedelta(hours=48)).isoformat())).fetchone()
+                row = conn.execute("SELECT id,url,channel,caption,photo,title FROM queue WHERE status='pending' AND channel=? AND (published_at='' OR published_at IS NULL OR published_at>=?) ORDER BY score DESC, created_at ASC LIMIT 1", (key, (now - timedelta(hours=48)).isoformat())).fetchone()
                 conn.execute("UPDATE queue SET status='expired' WHERE channel=? AND status='pending' AND published_at<>'' AND published_at IS NOT NULL AND published_at<?", (key, (now - timedelta(hours=48)).isoformat()))
                 conn.commit()
                 if row: break
         if not row: return
-        item_id, url, key, caption, photo = row
+        item_id, url, key, caption, photo, title = row
         try:
             try:
                 cover = await editorial_cover(session, title, "НОВОСТИ" if key == "anime" else "ИГРЫ", photo)
@@ -1215,9 +1224,9 @@ async def publish_one(bot):
     finally:
         conn.close()
 
-async def publisher_worker(bot):
+async def publisher_worker(bot, session):
     while True:
-        try: await publish_one(bot)
+        try: await publish_one(bot, session)
         except Exception: log.exception("Publisher loop failed")
         await asyncio.sleep(20)
 
@@ -1331,7 +1340,7 @@ async def main():
     dispatcher.message.register(set_post_interval, Command("setpostinterval"))
     async with aiohttp.ClientSession() as session:
         collectors = asyncio.create_task(collect_worker(session))
-        publisher = asyncio.create_task(publisher_worker(bot))
+        publisher = asyncio.create_task(publisher_worker(bot, session))
         genre_digest = asyncio.create_task(genre_digest_worker(bot, session))
         anime_week = asyncio.create_task(anime_week_worker(bot, session))
         try:
