@@ -220,6 +220,15 @@ def slug_tag(value):
 def extract_tags(channel, original_title, translated_title):
     title = original_title or translated_title
     tags = ["#Аниме" if channel == "anime" else "#Игры", "#Новости"]
+    if channel == "anime":
+        tags.append(classify_anime(original_title, "")[1])
+    else:
+        text = (original_title + " " + translated_title).lower()
+        if re.search(r"trailer|teaser|gameplay reveal", text): tags.append("#Трейлер")
+        elif re.search(r"release date|launch|out now|available now", text): tags.append("#Релиз")
+        elif re.search(r"major update|expansion|dlc", text): tags.append("#Обновление")
+        elif re.search(r"tournament|championship|esports", text): tags.append("#Киберспорт")
+        elif re.search(r"announc|reveal|unveil", text): tags.append("#Анонс")
     # Prefer named franchise/game entities: quoted names, title-case multiword names,
     # known acronym/numbered franchise forms; never turn generic news words into tags.
     candidates = re.findall(r"[«“\"']([^»”\"']{2,48})[»”\"']|\b(?:[A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+){0,3}|[A-Z]{2,}[0-9]*|[A-Za-z]+\s*\d{1,4})\b", title)
