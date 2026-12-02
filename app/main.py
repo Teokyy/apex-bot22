@@ -1,4 +1,5 @@
 import asyncio
+import difflib
 import html
 import logging
 import os
@@ -31,6 +32,9 @@ TRANSLATE = os.getenv("TRANSLATE_TO_RUSSIAN", "true").lower() not in ("0", "fals
 HTTP_TIMEOUT = aiohttp.ClientTimeout(total=25, connect=10)
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; NewsMuds/1.0; +https://github.com/Teokyy/apex-bot22)"}
 PAUSED = {"anime": False, "gaming": False}
+SHIKIMORI_POPULARITY_THRESHOLD = max(1, int(os.getenv("SHIKIMORI_POPULARITY_THRESHOLD", "500")))
+SHIKIMORI_RECOMMEND_SCORE = min(10.0, max(0.0, float(os.getenv("SHIKIMORI_RECOMMEND_SCORE", "7.5"))))
+SHIKIMORI_CACHE = {}
 
 FEEDS = {
     "anime": [
@@ -265,21 +269,77 @@ def extract_tags(channel, original_title, translated_title):
 
 def classify_anime(title, summary):
     text = (title + " " + summary).lower()
-    if re.search(r"\b(manga|manhwa|manhua|comic|chapter|volume|serialization|mangaka)\b|манг|манхв|маньхв", text): return "📚 МАНГА", "#Манга"
-    if re.search(r"\b(film|movie|theatrical|box office)\b|полнометражн|фильм", text): return "🎬 АНИМЕ-ФИЛЬМ", "#АнимеФильм"
-    if re.search(r"\b(trailer|teaser|pv\b|promo|new video|key visual)\b|трейлер|тизер|постер", text): return "🎞 ТРЕЙЛЕР ИЛИ ВИЗУАЛ", "#Трейлер"
-    if re.search(r"\b(new season|season\s*[2-9]|sequel)\b", text): return "✨ НОВЫЙ СЕЗОН", "#Аниме"
+    if re.search(r"\\b(manga|manhwa|manhua|comic|chapter|volume|serialization|mangaka)\\b|манг|манхв|маньхв", text): return "📚 МАНГА", "#Манга"
+    if re.search(r"\\b(film|movie|theatrical|box office)\\b|полнометражн|фильм", text): return "🎬 АНИМЕ-ФИЛЬМ", "#АнимеФильм"
+    if re.search(r"\\b(trailer|teaser|pv\\b|promo|new video|key visual)\\b|трейлер|тизер|постер", text): return "🎞 ТРЕЙЛЕР ИЛИ ВИЗУАЛ", "#Трейлер"
+    if re.search(r"\\b(new season|season\\s*[2-9]|sequel)\\b", text): return "✨ НОВЫЙ СЕЗОН", "#Аниме"
     return "✨ АНИМЕ", "#Аниме"
 
-def format_caption(channel, source, title, summary, original_title, link):
-    if channel == "anime":
-        category = classify_anime(original_title, summary)[0]
-    else:
-        category = "🎮 ИГРОВЫЕ НОВОСТИ"
+def anime_title_matches(candidate, title, summary):
+    candidate = re.sub(r"[^a-zа-яё0-9 ]", " ", (candidate or "").lower())
+    corpus = re.sub(r"[^a-zа-яё0-9 ]", " ", (title + " " + summary).lower())
+    candidate = re.sub(r"\\s+", " ", candidate).strip()
+    corpus = re.sub(r"\\s+", " ", corpus).strip()
+    if len(candidate) < 3:
+        return False
+    if candidate in corpus:
+        return True
+    words = [w for w in candidate.split() if len(w) > 2]
+    if len(words) < 2:
+        return False
+    matched = sum(1 for word in words if word in corpus.split())
+    return matched >= 2 and matched / len(words) >= 0.7
+
+async def shikimori_recommendation(session, original_title, original_summary):
+    query = plain(original_title)[:120]
+    if not query:
+        return ""
+    cache_key = query.lower()
+    if cache_key in SHIKIMORI_CACHE:
+        return SHIKIMORI_CACHE[cache_key]
+    try:
+        async with session.get(
+            "https://shikimori.one/api/animes",
+            params={"search": query, "limit": 5, "order": "popularity"},
+            headers=HEADERS,
+            timeout=HTTP_TIMEOUT,
+        ) as response:
+            response.raise_for_status()
+            results = await response.json(content_type=None)
+        match = next((item for item in results if
+                      anime_title_matches(item.get("name", ""), original_title, original_summary) or
+                      anime_title_matches(item.get("russian", ""), original_title, original_summary)), None)
+        if not match:
+            SHIKIMORI_CACHE[cache_key] = ""
+            return ""
+        popularity = int(match.get("popularity") or 0)
+        if popularity <= SHIKIMORI_POPULARITY_THRESHOLD:
+            SHIKIMORI_CACHE[cache_key] = ""
+            return ""
+        russian_name = plain(match.get("russian") or match.get("name") or "")
+        score = float(match.get("score") or 0)
+        description = plain(match.get("description") or "")
+        details = f"<b>Что это за аниме:</b> {html.escape(russian_name)}"
+        if description:
+            details += f" — {html.escape(description[:260])}"
+        details += f"\\n<b>Оценка Shikimori:</b> {score:.2f}/10"
+        if score >= SHIKIMORI_RECOMMEND_SCORE:
+            details += "\\n<b>Советуем присмотреться к просмотру.</b>"
+        if match.get("url"):
+            details += f' · <a href="{html.escape(match["url"], quote=True)}">карточка</a>'
+        SHIKIMORI_CACHE[cache_key] = details
+        return details
+    except Exception:
+        log.warning("Shikimori lookup failed for %r", query, exc_info=True)
+        return ""
+
+def format_caption(channel, source, title, summary, original_title, link, anime_extra=""):
+    category = classify_anime(original_title, summary)[0] if channel == "anime" else "🎮 ИГРОВЫЕ НОВОСТИ"
     tags = extract_tags(channel, original_title, title)
-    return (f"<b>{category}</b>\n\n<b>{html.escape(title[:180])}</b>\n\n"
-            f"{html.escape((summary or 'Подробности — в оригинальном материале.')[:430])}\n\n"
-            f"{tags}\n<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Подробнее</a>")
+    extra = f"\\n\\n{anime_extra}" if channel == "anime" and anime_extra else ""
+    return (f"<b>{category}</b>\\n\\n<b>{html.escape(title[:180])}</b>\\n\\n"
+            f"{html.escape((summary or 'Подробности — в оригинальном материале.')[:430])}{extra}\\n\\n"
+            f"{tags}\\n<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Подробнее</a>")
 
 async def collect_channel(session, key):
     conn = db()
@@ -313,7 +373,8 @@ async def collect_channel(session, key):
             try:
                 title = await translate_ru(session, original_title)
                 summary = await translate_ru(session, original_summary[:900]) if original_summary else ""
-                caption = format_caption(key, source, title, summary, original_title, link)
+                anime_extra = await shikimori_recommendation(session, original_title, original_summary) if key == "anime" else ""
+                caption = format_caption(key, source, title, summary, original_title, link, anime_extra)
                 photo = image_url(entry) or await page_image(session, link)
                 parsed_date = entry.get("published_parsed") or entry.get("updated_parsed")
                 published = datetime(*parsed_date[:6], tzinfo=timezone.utc).isoformat() if parsed_date else ""
