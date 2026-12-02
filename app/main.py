@@ -908,67 +908,81 @@ async def build_genre_digest(session, local_date):
         return None
 
 async def build_anime_week(session, now, launch_issue=False):
-    """Create a concise weekly guide using only confirmed next-episode dates."""
+    """Build the weekly episode schedule from AniList's airing schedule API."""
     try:
-        week_end = now + timedelta(days=7)
-        async with session.get("https://shikimori.one/api/animes",
-            params={"status": "ongoing", "kind": "tv", "order": "popularity",
-                    "limit": 50, "score": "7"},
-            headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
+        start_ts = int(now.timestamp())
+        end_ts = int((now + timedelta(days=7)).timestamp())
+        query = """
+        query ($page: Int, $perPage: Int, $from: Int, $to: Int) {
+          Page(page: $page, perPage: $perPage) {
+            airingSchedules(airingAt_greater: $from, airingAt_lesser: $to, sort: TIME) {
+              airingAt
+              episode
+              media {
+                title { romaji english native }
+                siteUrl
+                format
+              }
+            }
+          }
+        }
+        """
+        async with session.post(
+            "https://graphql.anilist.co",
+            json={"query": query, "variables": {"page": 1, "perPage": 50, "from": start_ts, "to": end_ts}},
+            headers={**HEADERS, "Content-Type": "application/json"},
+            timeout=HTTP_TIMEOUT
+        ) as response:
             response.raise_for_status()
             payload = await response.json(content_type=None)
 
-        scheduled = []
-        for item in payload if isinstance(payload, list) else []:
-            raw_date = item.get("next_episode_at")
-            if not raw_date:
+        schedules = payload.get("data", {}).get("Page", {}).get("airingSchedules", [])
+        entries = []
+        for item in schedules:
+            media = item.get("media") or {}
+            titles = media.get("title") or {}
+            title = plain(titles.get("english") or titles.get("romaji") or titles.get("native") or "")
+            if not title:
                 continue
             try:
-                dt = datetime.fromisoformat(raw_date.replace("Z", "+00:00")).astimezone(EDITORIAL_TZ)
-            except (TypeError, ValueError):
+                dt = datetime.fromtimestamp(int(item["airingAt"]), timezone.utc).astimezone(EDITORIAL_TZ)
+                episode = int(item.get("episode") or 0)
+            except (KeyError, TypeError, ValueError, OSError):
                 continue
-            if now <= dt <= week_end:
-                title = plain(item.get("russian") or item.get("name") or "")
-                if title:
-                    scheduled.append((dt, title, item.get("episodes_aired"), item.get("episodes")))
-        if not scheduled:
-            log.warning("Anime week skipped: no confirmed episode dates in the next 7 days")
+            entries.append((dt, title, episode, media.get("siteUrl")))
+
+        if not entries:
+            log.warning("Anime week skipped: AniList returned no airing schedule for the next 7 days")
             return None
 
-        scheduled.sort(key=lambda row: (row[0], row[1].casefold()))
+        entries.sort(key=lambda row: (row[0], row[1].casefold()))
         weekdays = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
         heading = "🚀 <b>АНИМЕ-НЕДЕЛЯ</b>" if launch_issue else "📅 <b>АНИМЕ-НЕДЕЛЯ</b>"
         lines = [
             heading,
-            f"<i>{now.strftime('%d.%m')} — {week_end.strftime('%d.%m')} · время московское</i>",
+            f"<i>{now.strftime('%d.%m')} — {(now + timedelta(days=7)).strftime('%d.%m')} · время московское</i>",
             "",
-            "Что выходит в ближайшие семь дней:",
+            "Главные премьеры и новые серии ближайших семи дней:",
             ""
         ]
         current_day = None
-        for dt, title, aired, total in scheduled:
-            day_key = dt.date()
-            if day_key != current_day:
-                current_day = day_key
+        for dt, title, episode, url in entries:
+            if dt.date() != current_day:
+                current_day = dt.date()
                 lines.append(f"🗓 <b>{weekdays[dt.weekday()].capitalize()}, {dt.strftime('%d.%m')}</b>")
-            episode = ""
-            if aired:
-                try:
-                    episode = f" · серия {int(aired) + 1}"
-                except (TypeError, ValueError):
-                    pass
-            lines.append(f"• <b>{html.escape(title)}</b> — {dt.strftime('%H:%M')}{episode}")
-
+            safe_title = html.escape(title)
+            title_html = f'<a href="{html.escape(url, quote=True)}">{safe_title}</a>' if url else f"<b>{safe_title}</b>"
+            lines.append(f"• {dt.strftime('%H:%M')} — {title_html} · серия {episode}")
         lines += [
             "",
-            "<i>Включены только серии с подтверждённой датой выхода. Расписание может меняться у правообладателей.</i>",
+            "<i>Время московское. Даты и номера серий предоставлены AniList и могут корректироваться.</i>",
             "",
             "#АнимеНеделя #АнимеРасписание",
-            '<a href="https://shikimori.one">Источник данных: Shikimori</a>'
+            '<a href="https://anilist.co">Источник расписания: AniList</a>'
         ]
         return "\n".join(lines)
     except Exception:
-        log.exception("Could not build weekly anime schedule")
+        log.exception("Could not build weekly anime schedule from AniList")
         return None
 
 async def anime_week_worker(bot, session):
@@ -986,7 +1000,7 @@ async def anime_week_worker(bot, session):
             launch_key = os.getenv("ANIME_WEEK_LAUNCH_DATE", "2026-12-03").strip()
             is_launch_day = bool(launch_key and date_key == launch_key)
             due = monday or is_launch_day
-            issue_key = ("launch-v3:" if is_launch_day else "monday-v3:") + date_key
+            issue_key = ("launch-v4:" if is_launch_day else "monday-v4:") + date_key
             if due and last_key != issue_key and not PAUSED["anime"]:
                 caption = await build_anime_week(session, now, launch_issue=is_launch_day)
                 if caption:
