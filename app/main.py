@@ -47,6 +47,11 @@ FEEDS = {
         # Japanese-language anime and manga news
         ("AnimeAnime.jp (日本語)", "https://animeanime.jp/rss/index.rdf"),
         ("Comic Natalie (日本語)", "https://natalie.mu/comic/feed/news"),
+        ("Crunchyroll News", "https://cr-news-api-service.prd.crunchyrollsvc.com/v1/en-US/rss"),
+        ("Tokyo Otaku Mode", "https://otakumode.com/news/feed"),
+        ("Otaku News (World)", "https://www.otakunews.com/rss/rss.xml"),
+        ("Anime UK News", "https://animeuknews.net/feed/"),
+        ("Anime Herald", "https://animeherald.com/feed/"),
     ],
     "gaming": [
         ("Gematsu", "https://www.gematsu.com/feed"),
