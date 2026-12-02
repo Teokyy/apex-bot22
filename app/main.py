@@ -421,9 +421,28 @@ async def shikimori_recommendation(session, original_title, original_summary):
             except Exception:
                 log.debug("Could not load Shikimori cast for anime %s", anime_id, exc_info=True)
 
-        # The expanded editorial treatment is reserved for highly followed titles.
-        if popularity and popularity <= 500:
-            details += "\n<b>Почему это важная новость:</b> тайтл входит в число самых популярных на Shikimori. В публикации стоит отдельно раскрывать последствия анонса, связь с предыдущими сезонами и подтверждённые даты/участников — без домыслов."
+        # Add franchise context only for titles with very high community popularity.
+        if anime_id and popularity and popularity <= 500:
+            try:
+                async with session.get(
+                    f"https://shikimori.one/api/animes/{anime_id}/related",
+                    headers=HEADERS, timeout=HTTP_TIMEOUT,
+                ) as related_response:
+                    related_response.raise_for_status()
+                    related_items = await related_response.json(content_type=None)
+                franchise = []
+                for item in related_items:
+                    related_anime = item.get("anime") or {}
+                    related_name = plain(related_anime.get("russian") or related_anime.get("name") or "")
+                    relation = plain(item.get("relation_russian") or item.get("relation") or "Связанный тайтл")
+                    if related_name and related_name.lower() != russian_name.lower():
+                        franchise.append(f"{html.escape(relation)}: {html.escape(related_name)}")
+                    if len(franchise) >= 4:
+                        break
+                if franchise:
+                    details += "\\n<b>Контекст франшизы:</b> " + "; ".join(franchise)
+            except Exception:
+                log.debug("Could not load related anime for %s", anime_id, exc_info=True)
         SHIKIMORI_CACHE[cache_key] = details
         return details
     except Exception:
@@ -531,9 +550,10 @@ def format_caption(channel, source, title, summary, original_title, link, anime_
     category = classify_anime(original_title, summary)[0] if channel == "anime" else "🎮 ИГРОВЫЕ НОВОСТИ"
     tags = extract_tags(channel, original_title, title)
     extra = f"\n\n{anime_extra}" if anime_extra else ""
+    summary_limit = 1200 if channel == "anime" and "Популярность в русскоязычном сообществе:</b> очень высокая" in anime_extra else 430
     trailer = f'\n\n🎬 <a href="{html.escape(trailer_link, quote=True)}">Смотреть трейлер</a>' if trailer_link else ""
     return (f"<b>{category}</b>\n\n<b>{html.escape(title[:180])}</b>\n\n"
-            f"{html.escape((summary or 'Подробности — в оригинальном материале.')[:430])}{extra}{trailer}\n\n"
+            f"{html.escape((summary or 'Подробности — в оригинальном материале.')[:summary_limit])}{extra}{trailer}\n\n"
             f"{tags}\n<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Подробнее</a>")
 
 async def collect_channel(session, key):
