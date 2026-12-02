@@ -1373,11 +1373,15 @@ async def test_rubrics(message):
 RUBRIC_PUBLISH_LOCK = asyncio.Lock()
 
 async def _rubric_rss_item(session, pattern):
-    """Return one recent, source-backed RSS item matching a rubric."""
-    candidates = []
-    for source, feed_url in FEEDS["anime"]:
+    """Return one recent, source-backed RSS item; fetch feeds concurrently with hard HTTP timeouts."""
+    async def load_feed(source, feed_url):
         try:
-            feed = await asyncio.to_thread(feedparser.parse, feed_url)
+            timeout = aiohttp.ClientTimeout(total=12, connect=5)
+            async with session.get(feed_url, headers=HEADERS, timeout=timeout) as response:
+                response.raise_for_status()
+                raw = await response.read()
+            feed = await asyncio.to_thread(feedparser.parse, raw)
+            found = []
             for entry in list(feed.entries)[:MAX_PER_FEED]:
                 title = plain(entry.get("title"))
                 summary = plain(entry.get("summary") or entry.get("description"))
@@ -1387,9 +1391,14 @@ async def _rubric_rss_item(session, pattern):
                 age = entry_age_hours(entry)
                 if age is not None and age > 72:
                     continue
-                candidates.append((age if age is not None else 9999, source, entry, title, summary, link))
-        except Exception:
-            log.debug("Rubric RSS source failed: %s", source, exc_info=True)
+                found.append((age if age is not None else 9999, source, entry, title, summary, link))
+            return found
+        except Exception as exc:
+            log.debug("Rubric RSS source failed: %s (%s)", source, exc)
+            return []
+
+    batches = await asyncio.gather(*(load_feed(source, url) for source, url in FEEDS["anime"]))
+    candidates = [item for batch in batches for item in batch]
     candidates.sort(key=lambda x: x[0])
     if not candidates:
         return None
@@ -1427,6 +1436,7 @@ async def publish_all_rubrics(message):
         await message.answer("Публикация рубрик уже выполняется. Дождись итогового отчёта.")
         return
     async with RUBRIC_PUBLISH_LOCK:
+        status_message = await message.answer("Собираю материалы для рубрик. Проверяю источники; затем опубликую всё найденное и пришлю отчёт.")
         now = datetime.now(EDITORIAL_TZ)
         day_key = now.date().isoformat()
         conn = db()
@@ -1579,8 +1589,17 @@ async def publish_all_rubrics(message):
             else:
                 report.append("Лента новостей — уже опубликовано сегодня.")
 
-            for rubric, channel_key, caption, photo in jobs:
+            try:
+                await status_message.edit_text(f"Источники проверены. Подготовлено публикаций: {len(jobs)}. Начинаю отправку в каналы…")
+            except Exception:
+                pass
+
+            for index, (rubric, channel_key, caption, photo) in enumerate(jobs, 1):
                 try:
+                    try:
+                        await status_message.edit_text(f"Публикую материалы: {index}/{len(jobs)} · {rubric}")
+                    except Exception:
+                        pass
                     await publish_editorial(message.bot, CHANNELS[channel_key], caption, photo=photo, session=session)
                     conn = db()
                     try:
@@ -1595,7 +1614,11 @@ async def publish_all_rubrics(message):
                     log.exception("Could not publish rubric %s", rubric)
                     report.append(rubric + " — ошибка публикации: " + str(exc)[:140])
 
-        await message.answer("<b>Итог /publishallrubrics:</b>\n" + "\n".join("• " + html.escape(x) for x in report))
+        final_report = "<b>Итог /publishallrubrics:</b>\n" + "\n".join("• " + html.escape(x) for x in report)
+        try:
+            await status_message.edit_text(final_report)
+        except Exception:
+            await message.answer(final_report)
 
 async def test_translation(message):
     if not admin(message): return
