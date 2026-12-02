@@ -9,7 +9,7 @@ Telegram RSS publisher for two channels:
 1. RSS feeds are collected every `POLL_INTERVAL_MINUTES` (default: 10).
 2. Stories are filtered and scored by editorial importance. Reviews, merchandise, discounts, minor patches and low-value items are excluded.
 3. Accepted stories are translated into Russian and placed in a persistent SQLite queue. A failed translation is skipped; English text is never published as a fallback.
-4. The publisher sends one queued story every `POST_INTERVAL_MINUTES` (default: 5; set to 2 for a faster pace). It alternates AniMuds and GameMuds when both have queued stories and prioritizes higher editorial scores.
+4. The publisher sends one queued story every `POST_INTERVAL_MINUTES` (default: 2; set to 2 for a faster pace). It alternates AniMuds and GameMuds when both have queued stories and prioritizes higher editorial scores.
 5. Duplicate URLs are suppressed. Each channel has a daily cap (`MAX_POSTS_PER_DAY_PER_CHANNEL`, default: 12). Stale stories are not intentionally backfilled by the RSS collector; queue contents can be reviewed with `/queue`.
 
 Posts include a category, short translated lead, source link and relevant franchise/game hashtags (up to five tags).
@@ -24,7 +24,7 @@ Deploy the `main` branch to Railway. Mount a persistent volume at `/data` and co
 - `GAMING_CHANNEL=@gamemuds`
 - `DATABASE_PATH=/data/news.db`
 - `POLL_INTERVAL_MINUTES=10`
-- `POST_INTERVAL_MINUTES=5` (allowed admin command values: 2, 5 or 10)
+- `POST_INTERVAL_MINUTES=2` (allowed admin command values: 2, 5 or 10)
 - `MAX_POSTS_PER_FEED=12`
 - `TRANSLATE_TO_RUSSIAN=true`
 - `PORT=8080`
