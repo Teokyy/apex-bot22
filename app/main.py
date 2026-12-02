@@ -242,11 +242,11 @@ def extract_tags(channel, original_title, translated_title):
 
 def classify_anime(title, summary):
     text = (title + " " + summary).lower()
-    if re.search(r"\b(manga|manhwa|manhua|comic|chapter|volume|serialization|mangaka)\b|манг|манхв|маньхв", text): return "📚 МАНГА"
-    if re.search(r"\b(film|movie|theatrical|box office)\b|полнометражн|фильм", text): return "🎬 АНИМЕ-ФИЛЬМ"
-    if re.search(r"\b(trailer|teaser|pv\b|promo|new video|key visual)\b|трейлер|тизер|постер", text): return "🎞 ТРЕЙЛЕР ИЛИ ВИЗУАЛ"
-    if re.search(r"\b(new season|season\s*[2-9]|sequel)\b", text): return "✨ НОВЫЙ СЕЗОН"
-    return "✨ АНИМЕ"
+    if re.search(r"\b(manga|manhwa|manhua|comic|chapter|volume|serialization|mangaka)\b|манг|манхв|маньхв", text): return "📚 МАНГА", "#Манга"
+    if re.search(r"\b(film|movie|theatrical|box office)\b|полнометражн|фильм", text): return "🎬 АНИМЕ-ФИЛЬМ", "#АнимеФильм"
+    if re.search(r"\b(trailer|teaser|pv\b|promo|new video|key visual)\b|трейлер|тизер|постер", text): return "🎞 ТРЕЙЛЕР ИЛИ ВИЗУАЛ", "#Трейлер"
+    if re.search(r"\b(new season|season\s*[2-9]|sequel)\b", text): return "✨ НОВЫЙ СЕЗОН", "#Аниме"
+    return "✨ АНИМЕ", "#Аниме"
 
 def format_caption(channel, source, title, summary, original_title, link):
     if channel == "anime":
