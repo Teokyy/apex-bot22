@@ -304,8 +304,7 @@ async def shikimori_recommendation(session, original_title, original_summary):
         async with session.get(
             "https://shikimori.one/api/animes",
             params={"search": query, "limit": 5, "order": "popularity"},
-            headers=HEADERS,
-            timeout=HTTP_TIMEOUT,
+            headers=HEADERS, timeout=HTTP_TIMEOUT,
         ) as response:
             response.raise_for_status()
             results = await response.json(content_type=None)
@@ -315,35 +314,114 @@ async def shikimori_recommendation(session, original_title, original_summary):
         if not match:
             SHIKIMORI_CACHE[cache_key] = ""
             return ""
+        anime_id = int(match.get("id") or 0)
         popularity = int(match.get("popularity") or 0)
-        if popularity <= SHIKIMORI_POPULARITY_THRESHOLD:
-            SHIKIMORI_CACHE[cache_key] = ""
-            return ""
         russian_name = plain(match.get("russian") or match.get("name") or "")
         score = float(match.get("score") or 0)
-        description = plain(match.get("description") or "")
-        details = f"<b>Что это за аниме:</b> {html.escape(russian_name)}"
-        if description:
-            details += f" — {html.escape(description[:260])}"
-        details += f"\\n<b>Оценка Shikimori:</b> {score:.2f}/10"
-        if score >= SHIKIMORI_RECOMMEND_SCORE:
-            details += "\\n<b>Советуем присмотреться к просмотру.</b>"
-        try:
-            anime_id = int(match.get("id") or 0)
-            if anime_id:
-                async with session.get(f"https://shikimori.one/api/animes/{anime_id}", headers=HEADERS, timeout=HTTP_TIMEOUT) as detail_response:
-                    detail_response.raise_for_status()
-                    detail = await detail_response.json(content_type=None)
-                dubbers = detail.get("fandubbers") or []
-                if dubbers:
-                    names = ", ".join(plain(x.get("name") if isinstance(x, dict) else x) for x in dubbers[:3])
-                    details += f"\n<b>Русская озвучка:</b> есть ({html.escape(names[:120])})"
-                else:
-                    details += "\n<b>Русская озвучка:</b> не указана в Shikimori"
-        except Exception:
-            details += "\n<b>Русская озвучка:</b> нет подтверждённых данных"
+        details = f"<b>О тайтле:</b> {html.escape(russian_name)}"
         if match.get("url"):
-            details += f' · <a href="{html.escape(match["url"], quote=True)}">карточка</a>'
+            details += f' · <a href="{html.escape(match["url"], quote=True)}">Shikimori</a>'
+        try:
+            async with session.get(
+                f"https://shikimori.one/api/animes/{anime_id}",
+                headers=HEADERS, timeout=HTTP_TIMEOUT,
+            ) as response:
+                response.raise_for_status()
+                anime = await response.json(content_type=None)
+        except Exception:
+            anime = {}
+
+        # Shikimori is a Russian-language anime community: its rank is a useful
+        # community signal, but must not be presented as a census of all Russia.
+        if popularity:
+            if popularity <= 500:
+                level = "очень высокая"
+            elif popularity <= 1500:
+                level = "высокая"
+            elif popularity <= 4000:
+                level = "заметная"
+            else:
+                level = "нишевый тайтл"
+            details += f"\n<b>Популярность в русскоязычном сообществе:</b> {level} (место №{popularity} по популярности на Shikimori)"
+        if score:
+            details += f"\n<b>Оценка сообщества Shikimori:</b> {score:.2f}/10"
+        statuses = anime.get("rates_statuses") or []
+        rated_total = sum(int(item.get("count") or 0) for item in statuses if isinstance(item, dict))
+        if rated_total:
+            details += f"\n<b>Пользовательских записей на Shikimori:</b> {rated_total:,}".replace(",", " ")
+
+        description = plain(anime.get("description") or match.get("description") or "")
+        if description and (popularity <= 1500):
+            details += f"\n<b>О чём тайтл:</b> {html.escape(description[:420])}"
+
+        # Russian dubbing data is a directory signal, not proof that no dub exists.
+        dubbers = anime.get("fandubbers") or []
+        if dubbers:
+            names = ", ".join(plain(x.get("name") if isinstance(x, dict) else x) for x in dubbers[:4])
+            details += f"\n<b>Русская озвучка:</b> указана на Shikimori — {html.escape(names[:160])}"
+        else:
+            details += "\n<b>Русская озвучка:</b> данных о фандабе на Shikimori нет"
+
+        # Resolve Japanese voice actors and show other recognizable characters
+        # they voiced. Limit requests and output to keep posts useful, not bloated.
+        if anime_id and popularity <= 4000:
+            try:
+                async with session.get(
+                    f"https://shikimori.one/api/animes/{anime_id}/roles",
+                    headers=HEADERS, timeout=HTTP_TIMEOUT,
+                ) as response:
+                    response.raise_for_status()
+                    roles = await response.json(content_type=None)
+                cast_lines = []
+                seen_people = set()
+                for role in roles:
+                    person = role.get("person") or {}
+                    person_id = int(person.get("id") or 0)
+                    if not person_id or person_id in seen_people:
+                        continue
+                    seen_people.add(person_id)
+                    person_name = plain(person.get("russian") or person.get("name") or "")
+                    current_character = plain((role.get("character") or {}).get("russian") or (role.get("character") or {}).get("name") or "")
+                    if not person_name:
+                        continue
+                    other_roles = []
+                    try:
+                        async with session.get(
+                            f"https://shikimori.one/api/people/{person_id}",
+                            headers=HEADERS, timeout=HTTP_TIMEOUT,
+                        ) as person_response:
+                            person_response.raise_for_status()
+                            person_data = await person_response.json(content_type=None)
+                        for credit in person_data.get("roles") or []:
+                            related_anime = credit.get("anime") or {}
+                            related_character = credit.get("character") or {}
+                            related_name = plain(related_anime.get("russian") or related_anime.get("name") or "")
+                            character_name = plain(related_character.get("russian") or related_character.get("name") or "")
+                            related_rank = int(related_anime.get("popularity") or 999999)
+                            if related_name and related_name.lower() != russian_name.lower() and related_rank <= 1500:
+                                other_roles.append((related_rank, related_name, character_name))
+                        other_roles.sort(key=lambda item: item[0])
+                    except Exception:
+                        log.debug("Could not load Shikimori person %s", person_id, exc_info=True)
+                    line = f"• <b>{html.escape(person_name)}</b>"
+                    if current_character:
+                        line += f" — {html.escape(current_character)}"
+                    if other_roles:
+                        examples = []
+                        for _, anime_name, character_name in other_roles[:2]:
+                            examples.append(html.escape(character_name or anime_name) + (f" («{html.escape(anime_name)}»)" if character_name else ""))
+                        line += "; также: " + ", ".join(examples)
+                    cast_lines.append(line)
+                    if len(cast_lines) >= 4:
+                        break
+                if cast_lines:
+                    details += "\n<b>Кто озвучивает:</b>\n" + "\n".join(cast_lines)
+            except Exception:
+                log.debug("Could not load Shikimori cast for anime %s", anime_id, exc_info=True)
+
+        # The expanded editorial treatment is reserved for highly followed titles.
+        if popularity and popularity <= 500:
+            details += "\n<b>Почему это важная новость:</b> тайтл входит в число самых популярных на Shikimori. В публикации стоит отдельно раскрывать последствия анонса, связь с предыдущими сезонами и подтверждённые даты/участников — без домыслов."
         SHIKIMORI_CACHE[cache_key] = details
         return details
     except Exception:
@@ -542,7 +620,12 @@ async def publish_one(bot):
         item_id, url, key, caption, photo = row
         try:
             if photo:
-                try: await bot.send_photo(CHANNELS[key], photo=photo, caption=caption[:1024])
+                try:
+                    if len(caption) <= 1024:
+                        await bot.send_photo(CHANNELS[key], photo=photo, caption=caption)
+                    else:
+                        await bot.send_photo(CHANNELS[key], photo=photo)
+                        await bot.send_message(CHANNELS[key], caption, disable_web_page_preview=False)
                 except Exception:
                     log.exception("Photo send failed; fallback to link preview")
                     await bot.send_message(CHANNELS[key], caption, disable_web_page_preview=False)
