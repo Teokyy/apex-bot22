@@ -908,43 +908,62 @@ async def build_genre_digest(session, local_date):
         return None
 
 async def build_anime_week(session, now, launch_issue=False):
-    """Build a weekly anime guide from Shikimori's currently airing catalogue."""
+    """Build a real weekly episode schedule; never disguise a generic ongoing list as a schedule."""
     try:
+        week_end = now + timedelta(days=7)
         async with session.get("https://shikimori.one/api/animes",
             params={"status": "ongoing", "kind": "tv", "order": "popularity",
-                    "limit": 30, "score": "7"},
+                    "limit": 50, "score": "7"},
             headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
             response.raise_for_status()
             payload = await response.json(content_type=None)
-        entries = []
+
+        scheduled = []
         for item in payload if isinstance(payload, list) else []:
-            title = plain(item.get("russian") or item.get("name") or "")
-            if not title:
-                continue
             next_episode = item.get("next_episode_at")
-            date_label = ""
-            if next_episode:
-                try:
-                    dt = datetime.fromisoformat(next_episode.replace("Z", "+00:00")).astimezone(EDITORIAL_TZ)
-                    date_label = " · следующая серия " + dt.strftime("%d.%m, %H:%M")
-                except (TypeError, ValueError):
-                    pass
-            entries.append((title, float(item.get("score") or 0), date_label))
-        if not entries:
+            if not next_episode:
+                continue
+            try:
+                dt = datetime.fromisoformat(next_episode.replace("Z", "+00:00")).astimezone(EDITORIAL_TZ)
+            except (TypeError, ValueError):
+                continue
+            if not (now <= dt <= week_end):
+                continue
+            title = plain(item.get("russian") or item.get("name") or "")
+            if title:
+                scheduled.append((dt, title, float(item.get("score") or 0)))
+
+        if not scheduled:
+            log.warning("Anime week skipped: Shikimori returned no confirmed episode dates for the next 7 days")
             return None
-        title = "🚀 СТАРТОВЫЙ ВЫПУСК · АНИМЕ-НЕДЕЛЯ" if launch_issue else "📅 АНИМЕ-НЕДЕЛЯ"
-        lines = [f"<b>{title}</b>", "",
-                 "<i>Навигатор по онгоингам на ближайшие дни</i>", "",
-                 "🍿 <b>Что смотреть на этой неделе</b>"]
-        for n, (name, score, date_label) in enumerate(entries[:12], 1):
+
+        scheduled.sort(key=lambda row: (row[0].date(), row[0].hour, row[1].casefold()))
+        heading = "🚀 СТАРТОВЫЙ ВЫПУСК · РАСПИСАНИЕ АНИМЕ" if launch_issue else "📅 РАСПИСАНИЕ АНИМЕ НА НЕДЕЛЮ"
+        lines = [
+            f"<b>{heading}</b>",
+            "",
+            f"<i>{now.strftime('%d.%m')} — {week_end.strftime('%d.%m')} · время московское</i>",
+            "",
+        ]
+        current_day = None
+        for dt, title, score in scheduled:
+            day = dt.strftime("%A, %d.%m")
+            if day != current_day:
+                current_day = day
+                lines.append(f"🗓 <b>{html.escape(day)}</b>")
             rating = f" · ⭐ {score:.2f}" if score else ""
-            lines.append(f"{n}. <b>{html.escape(name)}</b>{rating}{html.escape(date_label)}")
-        lines += ["", "Расписание и оценки могут обновляться по мере появления данных.",
-                  "", "#АнимеНеделя #Онгоинги",
-                  '<a href="https://shikimori.one">Данные: Shikimori</a>']
-        return "\\n".join(lines)
+            lines.append(f"• {dt.strftime('%H:%M')} — <b>{html.escape(title)}</b>{rating}")
+
+        lines += [
+            "",
+            "<i>Показаны только серии с подтверждённой датой в данных Shikimori. Если дата не указана в источнике, тайтл не включается в расписание.</i>",
+            "",
+            "#АнимеНеделя #Расписание",
+            '<a href="https://shikimori.one">Источник данных: Shikimori</a>',
+        ]
+        return "\n".join(lines)
     except Exception:
-        log.exception("Could not build weekly anime guide")
+        log.exception("Could not build weekly anime schedule")
         return None
 
 async def anime_week_worker(bot, session):
@@ -962,7 +981,7 @@ async def anime_week_worker(bot, session):
             launch_key = os.getenv("ANIME_WEEK_LAUNCH_DATE", "2026-12-03").strip()
             is_launch_day = bool(launch_key and date_key == launch_key)
             due = monday or is_launch_day
-            issue_key = "launch:" + date_key if is_launch_day else "monday:" + date_key
+            issue_key = ("launch-v2:" if is_launch_day else "monday-v2:") + date_key
             if due and last_key != issue_key and not PAUSED["anime"]:
                 caption = await build_anime_week(session, now, launch_issue=is_launch_day)
                 if caption:
