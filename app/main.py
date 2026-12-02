@@ -400,7 +400,7 @@ async def shikimori_recommendation(session, original_title, original_summary):
                             related_name = plain(related_anime.get("russian") or related_anime.get("name") or "")
                             character_name = plain(related_character.get("russian") or related_character.get("name") or "")
                             related_rank = int(related_anime.get("popularity") or 999999)
-                            if related_name and related_name.lower() != russian_name.lower() and related_rank <= 1500:
+                            if related_name and related_name.lower() != russian_name.lower() and (related_rank <= 1500 or not related_anime.get("popularity")):
                                 other_roles.append((related_rank, related_name, character_name))
                         other_roles.sort(key=lambda item: item[0])
                     except Exception:
@@ -440,7 +440,7 @@ async def shikimori_recommendation(session, original_title, original_summary):
                     if len(franchise) >= 4:
                         break
                 if franchise:
-                    details += "\\n<b>Контекст франшизы:</b> " + "; ".join(franchise)
+                    details += "\n<b>Контекст франшизы:</b> " + "; ".join(franchise)
             except Exception:
                 log.debug("Could not load related anime for %s", anime_id, exc_info=True)
         SHIKIMORI_CACHE[cache_key] = details
