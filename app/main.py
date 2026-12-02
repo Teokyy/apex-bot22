@@ -907,6 +907,79 @@ async def build_genre_digest(session, local_date):
         log.exception("Could not build daily genre digest for %s", genre_ru)
         return None
 
+async def build_anime_week(session, now, launch_issue=False):
+    """Build a weekly anime guide from Shikimori's currently airing catalogue."""
+    try:
+        async with session.get("https://shikimori.one/api/animes",
+            params={"status": "ongoing", "kind": "tv", "order": "popularity",
+                    "limit": 30, "score": "7"},
+            headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
+            response.raise_for_status()
+            payload = await response.json(content_type=None)
+        entries = []
+        for item in payload if isinstance(payload, list) else []:
+            title = plain(item.get("russian") or item.get("name") or "")
+            if not title:
+                continue
+            next_episode = item.get("next_episode_at")
+            date_label = ""
+            if next_episode:
+                try:
+                    dt = datetime.fromisoformat(next_episode.replace("Z", "+00:00")).astimezone(EDITORIAL_TZ)
+                    date_label = " · следующая серия " + dt.strftime("%d.%m, %H:%M")
+                except (TypeError, ValueError):
+                    pass
+            entries.append((title, float(item.get("score") or 0), date_label))
+        if not entries:
+            return None
+        title = "🚀 СТАРТОВЫЙ ВЫПУСК · АНИМЕ-НЕДЕЛЯ" if launch_issue else "📅 АНИМЕ-НЕДЕЛЯ"
+        lines = [f"<b>{title}</b>", "",
+                 "<i>Навигатор по онгоингам на ближайшие дни</i>", "",
+                 "🍿 <b>Что смотреть на этой неделе</b>"]
+        for n, (name, score, date_label) in enumerate(entries[:12], 1):
+            rating = f" · ⭐ {score:.2f}" if score else ""
+            lines.append(f"{n}. <b>{html.escape(name)}</b>{rating}{html.escape(date_label)}")
+        lines += ["", "Расписание и оценки могут обновляться по мере появления данных.",
+                  "", "#АнимеНеделя #Онгоинги",
+                  '<a href="https://shikimori.one">Данные: Shikimori</a>']
+        return "\\n".join(lines)
+    except Exception:
+        log.exception("Could not build weekly anime guide")
+        return None
+
+async def anime_week_worker(bot, session):
+    while True:
+        try:
+            now = datetime.now(EDITORIAL_TZ)
+            date_key = now.date().isoformat()
+            monday = now.weekday() == 0
+            conn = db()
+            try:
+                last_key = setting(conn, "last_anime_week_issue", "")
+            finally:
+                conn.close()
+            # One launch issue on the first enabled run date, then every Monday.
+            launch_key = os.getenv("ANIME_WEEK_LAUNCH_DATE", "").strip()
+            is_launch_day = bool(launch_key and date_key == launch_key)
+            due = monday or is_launch_day
+            issue_key = "launch:" + date_key if is_launch_day else "monday:" + date_key
+            if due and last_key != issue_key and not PAUSED["anime"]:
+                caption = await build_anime_week(session, now, launch_issue=is_launch_day)
+                if caption:
+                    await bot.send_message(CHANNELS["anime"], caption, disable_web_page_preview=False)
+                    conn = db()
+                    try:
+                        set_setting(conn, "last_anime_week_issue", issue_key)
+                    finally:
+                        conn.close()
+                    log.info("Published anime week issue: %s", issue_key)
+            await asyncio.sleep(45)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Anime week worker failed")
+            await asyncio.sleep(60)
+
 async def genre_digest_worker(bot, session):
     while True:
         try:
@@ -1139,12 +1212,14 @@ async def main():
         collectors = asyncio.create_task(collect_worker(session))
         publisher = asyncio.create_task(publisher_worker(bot))
         genre_digest = asyncio.create_task(genre_digest_worker(bot, session))
+        anime_week = asyncio.create_task(anime_week_worker(bot, session))
         try:
             await dispatcher.start_polling(bot)
         finally:
             collectors.cancel()
             publisher.cancel()
             genre_digest.cancel()
+            anime_week.cancel()
             await bot.session.close()
             await runner.cleanup()
 
