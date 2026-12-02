@@ -399,8 +399,8 @@ async def status(message):
     conn = db()
     try:
         await message.answer(
-            f"AniMuds: {'пауза' if PAUSED['anime'] else 'активен'} · очередь {pending_count(conn,'anime')} · сегодня {conn.execute('SELECT COUNT(*) FROM seen WHERE channel=? AND posted>=?',('anime',datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0).isoformat())).fetchone()[0]}/{DAILY_CAP}\n"
-            f"GameMuds: {'пауза' if PAUSED['gaming'] else 'активен'} · очередь {pending_count(conn,'gaming')} · сегодня {conn.execute('SELECT COUNT(*) FROM seen WHERE channel=? AND posted>=?',('gaming',datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0).isoformat())).fetchone()[0]}/{DAILY_CAP}\n"
+            f"AniMuds: {'пауза' if PAUSED['anime'] else 'активен'} · очередь {pending_count(conn,'anime')} · сегодня {conn.execute("SELECT COUNT(*) FROM queue WHERE channel='anime' AND status='posted' AND posted_at>=?",(datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0).isoformat(),)).fetchone()[0]}/{DAILY_CAP}\n"
+            f"GameMuds: {'пауза' if PAUSED['gaming'] else 'активен'} · очередь {pending_count(conn,'gaming')} · сегодня {conn.execute("SELECT COUNT(*) FROM queue WHERE channel='gaming' AND status='posted' AND posted_at>=?",(datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0).isoformat(),)).fetchone()[0]}/{DAILY_CAP}\n"
             f"Сбор: раз в {POLL_INTERVAL} мин. · Публикация: раз в {POST_INTERVAL} мин. · Перевод: {'включён' if TRANSLATE else 'выключен'}"
         )
     finally: conn.close()
