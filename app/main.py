@@ -5,7 +5,7 @@ import os
 import re
 import sqlite3
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from urllib.parse import urlsplit, urlunsplit, urljoin
 
 import aiohttp
@@ -21,18 +21,17 @@ log = logging.getLogger("newsmuds")
 
 TOKEN = os.getenv("BOT_TOKEN", "")
 ADMINS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
-CHANNELS = {
-    "anime": os.getenv("ANIME_CHANNEL", "@animuds"),
-    "gaming": os.getenv("GAMING_CHANNEL", "@gamemuds"),
-}
+CHANNELS = {"anime": os.getenv("ANIME_CHANNEL", "@animuds"), "gaming": os.getenv("GAMING_CHANNEL", "@gamemuds")}
 DB = os.getenv("DATABASE_PATH", "/data/news.db")
-INTERVAL = max(5, int(os.getenv("POLL_INTERVAL_MINUTES", "15")))
-LIMIT = max(1, int(os.getenv("MAX_POSTS_PER_FEED", "2")))
+POLL_INTERVAL = max(5, int(os.getenv("POLL_INTERVAL_MINUTES", "10")))
+POST_INTERVAL = max(1, int(os.getenv("POST_INTERVAL_MINUTES", "5")))
+MAX_PER_FEED = max(3, int(os.getenv("MAX_POSTS_PER_FEED", "12")))
+DAILY_CAP = max(1, int(os.getenv("MAX_POSTS_PER_DAY_PER_CHANNEL", "12")))
 TRANSLATE = os.getenv("TRANSLATE_TO_RUSSIAN", "true").lower() not in ("0", "false", "no")
 HTTP_TIMEOUT = aiohttp.ClientTimeout(total=25, connect=10)
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; NewsMuds/1.0; +https://github.com/Teokyy/apex-bot22)"}
+PAUSED = {"anime": False, "gaming": False}
 
-# Narrow feeds: news, not reviews, shopping, games or general entertainment.
 FEEDS = {
     "anime": [
         ("Anime News Network", "https://www.animenewsnetwork.com/news/rss.xml?ann-edition=w"),
@@ -45,53 +44,40 @@ FEEDS = {
         ("Steam", "https://store.steampowered.com/feeds/news.xml"),
     ],
 }
-PAUSED = {"anime": False, "gaming": False}
-
-# Editorial policy for AniMuds: announcements, release dates, trailers, casting,
-# new seasons, adaptations, manga milestones and anime films.
-ANIME_INCLUDE = re.compile(
-    r"\b(anime|manga|manhwa|manhua|tv anime|anime film|anime movie|"
-    r"season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|"
-    r"release date|airs|airing|debut|"
-    r"trailer|teaser|pv\b|promo|new video|"
-    r"cast|staff|visual|key visual|theme song|opening theme|ending theme|"
-    r"final chapter|last chapter|serialization|serialized|manga creator|"
-    r"hiatus|returns to|resumes|volume \d+|film reveals|movie reveals)\b|"
-    r"announc\w*|adapt\w*|premier\w*",
-    re.I,
-)
-ANIME_EXCLUDE = re.compile(
-    r"\b(review|reviews|episode \d+|recap|impressions|"
-    r"figure|figures|merch|merchandise|collaboration cafe|"
-    r"giveaway|sale|discount|ranking|poll|survey|"
-    r"gameplay|video game|mobile game|game launches|"
-    r"cosplay|fan art|fanart|advertisement|sponsored|"
-    r"box set|blu-ray sale|dvd sale|soundtrack release)\b",
-    re.I,
-)
-ANIME_STRONG = re.compile(
-    r"\b(new season|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|"
-    r"gets a tv anime|anime adaptation|adaptation|"
-    r"release date|debut|trailer|teaser|new video|"
-    r"cast|staff|key visual|anime film|anime movie|"
-    r"final chapter|manga returns|resumes serialization)\b|"
-    r"announc\w*|adapt\w*|premier\w*",
-    re.I,
-)
+ANIME_INCLUDE = re.compile(r"\b(anime|manga|manhwa|manhua|tv anime|anime film|anime movie|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|release date|airs|airing|debut|trailer|teaser|pv\b|promo|new video|cast|staff|visual|key visual|theme song|opening theme|ending theme|final chapter|serialization|serialized|manga creator|hiatus|returns to|resumes|volume \d+|film reveals|movie reveals)\b|announc\w*|adapt\w*|premier\w*", re.I)
+ANIME_EXCLUDE = re.compile(r"\b(review|reviews|episode \d+|recap|impressions|figure|figures|merch|merchandise|collaboration cafe|giveaway|sale|discount|ranking|poll|survey|gameplay|video game|mobile game|game launches|cosplay|fan art|fanart|advertisement|sponsored|box set|blu-ray sale|dvd sale|soundtrack release)\b", re.I)
+ANIME_STRONG = re.compile(r"\b(new season|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|gets a tv anime|anime adaptation|adaptation|release date|debut|trailer|teaser|new video|cast|staff|key visual|anime film|anime movie|final chapter|manga returns|resumes serialization)\b|announc\w*|adapt\w*|premier\w*", re.I)
+GAME_EXCLUDE = re.compile(r"\b(review|reviews|攻略|guide|walkthrough|cosplay|merch|merchandise|giveaway|discount|sale|deal|coupon|mod roundup|screenshot gallery|opinion|rumou?r roundup|weekly recap|patch notes|hotfix|minor update|driver update|hardware review|benchmark)\b", re.I)
+GAME_STRONG = re.compile(r"\b(announc\w*|reveal\w*|unveil\w*|release date|launch\w*| 출시|launches|out now|available now|early access|major update|expansion|dlc|trailer|teaser|gameplay reveal|new game|remake|remaster|sequel|world premiere|showcase|acquisition|shut down|shutdown|delayed|延期|esports|tournament|championship)\b", re.I)
+GAME_INCLUDE = re.compile(r"\b(game|gaming|pc|playstation|xbox|nintendo|steam|dlc|expansion|esports|tournament|studio|developer|publisher|trailer|release|update|patch|remake|remaster|sequel)\b", re.I)
 
 def db():
     Path(DB).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB)
+    conn = sqlite3.connect(DB, timeout=30)
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("CREATE TABLE IF NOT EXISTS seen (url TEXT PRIMARY KEY, channel TEXT, posted TEXT)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE NOT NULL, channel TEXT NOT NULL,
+        caption TEXT NOT NULL, photo TEXT, score INTEGER NOT NULL DEFAULT 0,
+        title TEXT NOT NULL, tags TEXT, source TEXT, published_at TEXT,
+        created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_queue_pending ON queue(status, score DESC, created_at ASC)")
+    conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     conn.commit()
     return conn
 
+def setting(conn, key, default):
+    row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row[0] if row else str(default)
+
+def set_setting(conn, key, value):
+    conn.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
+    conn.commit()
+
 def clean(url):
     p = urlsplit((url or "").strip())
-    query = "&".join(
-        part for part in p.query.split("&")
-        if part and not part.lower().startswith(("utm_", "fbclid=", "gclid="))
-    )
+    query = "&".join(part for part in p.query.split("&") if part and not part.lower().startswith(("utm_", "fbclid=", "gclid=")))
     return urlunsplit((p.scheme, p.netloc.lower(), p.path.rstrip("/"), query, ""))
 
 def plain(value):
@@ -104,44 +90,33 @@ def is_russian(text):
     letters = re.findall(r"[A-Za-zА-Яа-яЁё]", text or "")
     if not letters:
         return True
-    cyrillic = sum(1 for ch in letters if ch.lower() in "абвгдеёжзийклмнопрстуфхцчшщъыьэюя")
-    return cyrillic / len(letters) > 0.35
+    cyr = sum(ch.lower() in "абвгдеёжзийклмнопрстуфхцчшщъыьэюя" for ch in letters)
+    return cyr / len(letters) > 0.35
 
 async def google_translate(session, text):
     params = {"client": "gtx", "sl": "auto", "tl": "ru", "dt": "t", "q": text}
-    async with session.get(
-        "https://translate.googleapis.com/translate_a/single",
-        params=params, headers=HEADERS, timeout=HTTP_TIMEOUT
-    ) as response:
+    async with session.get("https://translate.googleapis.com/translate_a/single", params=params, headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
         response.raise_for_status()
         data = await response.json(content_type=None)
     if not isinstance(data, list) or not data or not isinstance(data[0], list):
         raise ValueError("Unexpected Google Translate response")
     translated = "".join(part[0] for part in data[0] if part and isinstance(part[0], str)).strip()
-    if not translated:
-        raise ValueError("Google Translate returned empty text")
-    if len(re.findall(r"[A-Za-z]{3,}", text)) >= 3 and len(text) > 35 and not is_russian(translated):
+    if not translated or (len(text) > 35 and not is_russian(translated)):
         raise ValueError("Google Translate did not return Russian text")
     return translated
 
 async def mymemory_translate(session, text):
-    # Backup provider; its free endpoint has a short per-request text limit.
     chunks = [text[i:i + 450] for i in range(0, len(text), 450)]
-    translated = []
+    result = []
     for chunk in chunks:
-        params = {"q": chunk, "langpair": "en|ru"}
-        async with session.get(
-            "https://api.mymemory.translated.net/get",
-            params=params, headers=HEADERS, timeout=HTTP_TIMEOUT
-        ) as response:
+        async with session.get("https://api.mymemory.translated.net/get", params={"q": chunk, "langpair": "en|ru"}, headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
             response.raise_for_status()
             data = await response.json(content_type=None)
-        result = data.get("responseData", {}).get("translatedText", "")
-        result = html.unescape(result).strip()
-        if not result or int(data.get("responseStatus", 0)) != 200:
+        translated = html.unescape(data.get("responseData", {}).get("translatedText", "")).strip()
+        if not translated or int(data.get("responseStatus", 0)) != 200:
             raise ValueError("MyMemory translation failed")
-        translated.append(result)
-    return " ".join(translated)
+        result.append(translated)
+    return " ".join(result)
 
 async def translate_ru(session, value):
     text = plain(value)
@@ -153,262 +128,308 @@ async def translate_ru(session, value):
             result = await provider(session, text[:4000])
             if is_russian(result):
                 return result
-            errors.append(f"{provider.__name__}: result does not look Russian")
+            errors.append(provider.__name__ + ": non-Russian result")
         except Exception as exc:
-            errors.append(f"{provider.__name__}: {exc}")
+            errors.append(provider.__name__ + ": " + str(exc))
     raise RuntimeError("Translation failed: " + "; ".join(errors))
 
 def image_url(entry):
     candidates = []
-    for item in entry.get("media_content", []) or []:
-        if item.get("url"):
-            candidates.append(item["url"])
-    for item in entry.get("media_thumbnail", []) or []:
-        if item.get("url"):
-            candidates.append(item["url"])
+    for group in ("media_content", "media_thumbnail"):
+        for item in entry.get(group, []) or []:
+            if item.get("url"): candidates.append(item["url"])
     for item in entry.get("enclosures", []) or []:
         if item.get("href") and (item.get("type", "").startswith("image/") or re.search(r"\.(jpg|jpeg|png|webp)(\?|$)", item["href"], re.I)):
             candidates.append(item["href"])
     contents = entry.get("content") or []
-    content_text = contents[0].get("value", "") if contents else ""
-    raw = entry.get("summary") or entry.get("description") or content_text
+    raw = entry.get("summary") or entry.get("description") or (contents[0].get("value", "") if contents else "")
     match = re.search(r"""<img[^>]+src=["']([^"']+)""", str(raw), re.I)
-    if match:
-        candidates.append(match.group(1))
+    if match: candidates.append(match.group(1))
     for candidate in candidates:
-        if candidate.startswith("//"):
-            candidate = "https:" + candidate
-        if candidate.startswith(("https://", "http://")):
-            return candidate
+        if candidate.startswith("//"): candidate = "https:" + candidate
+        if candidate.startswith(("https://", "http://")): return candidate
     return None
 
 async def page_image(session, link):
     try:
         async with session.get(link, headers=HEADERS, timeout=HTTP_TIMEOUT, allow_redirects=True) as response:
-            if response.status >= 400:
-                return None
+            if response.status >= 400: return None
             page = await response.text(errors="ignore")
-        patterns = (
-            r"""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)""",
-            r"""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']""",
-            r"""<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)""",
-        )
-        for pattern in patterns:
+        for pattern in (r"""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)""", r"""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']""", r"""<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)"""):
             match = re.search(pattern, page, re.I)
             if match:
                 candidate = urljoin(link, html.unescape(match.group(1)))
-                if candidate.startswith(("https://", "http://")):
-                    return candidate
+                if candidate.startswith(("https://", "http://")): return candidate
     except Exception:
         log.debug("Could not extract article image: %s", link, exc_info=True)
     return None
 
+def score_news(channel, title, summary):
+    text = (title + " " + summary).lower()
+    if channel == "anime":
+        if ANIME_EXCLUDE.search(text) or not ANIME_INCLUDE.search(text) or not ANIME_STRONG.search(title + " " + summary):
+            return 0
+        score = 45
+        weights = [
+            (r"officially announced|announces|announcement|announc\w*", 25),
+            (r"release date|premiere date|airs on|premieres|premier\w*", 22),
+            (r"new season|season [2-9]|sequel|gets a tv anime|adaptation", 22),
+            (r"trailer|teaser|pv|key visual|new visual", 14),
+            (r"anime film|anime movie|theatrical film", 15),
+            (r"final chapter|manga returns|resumes serialization", 10),
+        ]
+    else:
+        if GAME_EXCLUDE.search(text) or not GAME_INCLUDE.search(text) or not GAME_STRONG.search(title + " " + summary):
+            return 0
+        score = 38
+        weights = [
+            (r"officially announced|announces|announcement|announc\w*|world premiere", 25),
+            (r"release date|launch date|launches|out now|available now", 22),
+            (r"new game|sequel|remake|remaster|new ip", 20),
+            (r"major update|expansion|dlc|story expansion", 14),
+            (r"trailer|gameplay reveal|teaser|reveal\w*", 13),
+            (r"studio|developer|publisher|acquisition|shut down|shutdown", 8),
+            (r"esports|tournament|championship", 10),
+        ]
+    for pattern, points in weights:
+        if re.search(pattern, text, re.I): score += points
+    if re.search(r"rumou?r|reportedly|allegedly|leak\b|unconfirmed", text, re.I): score -= 18
+    if len(title) < 18: score -= 8
+    return max(0, min(100, score))
+
+def slug_tag(value):
+    value = plain(value)
+    value = re.sub(r"[^A-Za-zА-Яа-яЁё0-9]", "", value)
+    if not value: return ""
+    if value[0].isdigit(): value = "N" + value
+    return "#" + value[:32]
+
+def extract_tags(channel, original_title, translated_title):
+    title = original_title or translated_title
+    tags = ["#Аниме" if channel == "anime" else "#Игры", "#Новости"]
+    # Prefer named franchise/game entities: quoted names, title-case multiword names,
+    # known acronym/numbered franchise forms; never turn generic news words into tags.
+    candidates = re.findall(r"[«“\"']([^»”\"']{2,48})[»”\"']|\b(?:[A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+){0,3}|[A-Z]{2,}[0-9]*|[A-Za-z]+\s*\d{1,4})\b", title)
+    for candidate in candidates:
+        candidate = candidate[0] if isinstance(candidate, tuple) else candidate
+        tag = slug_tag(candidate)
+        if tag and tag.lower() not in {x.lower() for x in tags} and tag.lower() not in {"#the", "#this", "#new", "#official", "#anime", "#game", "#games"}:
+            tags.append(tag)
+        if len(tags) >= 5: break
+    if len(tags) == 2:
+        # Use the most distinctive meaningful title words as a safe fallback.
+        words = re.findall(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё0-9]{3,}", title)
+        stop = {"official", "announced", "announcement", "trailer", "reveals", "release", "date", "anime", "game", "games", "новый", "новая", "анонс", "аниме", "игра", "игры", "трейлер"}
+        for word in words:
+            if word.lower() in stop: continue
+            tag = slug_tag(word)
+            if tag.lower() not in {x.lower() for x in tags}: tags.append(tag)
+            if len(tags) >= 3: break
+    return " ".join(tags[:5])
+
 def classify_anime(title, summary):
     text = (title + " " + summary).lower()
-    if re.search(r"\b(manga|manhwa|manhua|comic|chapter|volume|serialization|mangaka)\b|манг|манхв|маньхв", text):
-        return "📚 МАНГА", "#Манга"
-    if re.search(r"\b(live.action|live action|adapted into a film|live.action film)\b|игров.*экранизац", text):
-        return "🎥 ЭКРАНИЗАЦИЯ", "#Экранизация"
-    if re.search(r"\b(film|movie|theatrical|box office)\b|полнометражн|фильм", text):
-        return "🎬 АНИМЕ-ФИЛЬМ", "#АнимеФильм"
-    if re.search(r"\b(trailer|teaser|pv\b|promo|new video|key visual)\b|трейлер|тизер|постер", text):
-        return "🎞 ТРЕЙЛЕР ИЛИ ВИЗУАЛ", "#Трейлер"
-    return "✨ АНИМЕ", "#Аниме"
+    if re.search(r"\b(manga|manhwa|manhua|comic|chapter|volume|serialization|mangaka)\b|манг|манхв|маньхв", text): return "📚 МАНГА"
+    if re.search(r"\b(film|movie|theatrical|box office)\b|полнометражн|фильм", text): return "🎬 АНИМЕ-ФИЛЬМ"
+    if re.search(r"\b(trailer|teaser|pv\b|promo|new video|key visual)\b|трейлер|тизер|постер", text): return "🎞 ТРЕЙЛЕР ИЛИ ВИЗУАЛ"
+    if re.search(r"\b(new season|season\s*[2-9]|sequel)\b", text): return "✨ НОВЫЙ СЕЗОН"
+    return "✨ АНИМЕ"
 
-def relevant_anime(title, summary):
-    text = (title + " " + summary).strip()
-    if ANIME_EXCLUDE.search(text):
-        return False
-    if not ANIME_INCLUDE.search(text):
-        return False
-    return bool(ANIME_STRONG.search(title) or ANIME_STRONG.search(summary))
+def format_caption(channel, source, title, summary, original_title, link):
+    if channel == "anime":
+        category = classify_anime(original_title, summary)
+    else:
+        category = "🎮 ИГРОВЫЕ НОВОСТИ"
+    tags = extract_tags(channel, original_title, title)
+    return (f"<b>{category}</b>\n\n<b>{html.escape(title[:180])}</b>\n\n"
+            f"{html.escape((summary or 'Подробности — в оригинальном материале.')[:430])}\n\n"
+            f"{tags}\n<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Подробнее</a>")
 
-async def format_anime_post(session, source, entry):
-    original_title = plain(entry.get("title")) or "Новость об аниме"
-    original_summary = plain(entry.get("summary") or entry.get("description"))
-    title = await translate_ru(session, original_title)
-    summary = await translate_ru(session, original_summary[:900]) if original_summary else ""
-    if not summary:
-        summary = "Появилась новая информация. Подробности — в оригинальном материале."
-    category, hashtag = classify_anime(original_title, original_summary)
-    title = html.escape(title[:180])
-    summary = html.escape(summary[:480])
-    link = html.escape(clean(entry.get("link", "")), quote=True)
-    # Native Telegram editorial structure: short rubric, headline, concise lead,
-    # topic hashtags, and a clearly attributed source link.
-    caption = (
-        f"<b>{category}</b>\n\n"
-        f"<b>{title}</b>\n\n"
-        f"{summary}\n\n"
-        f"{hashtag} #Новости\n"
-        f"<i>Источник: {html.escape(source)}</i> · <a href=\"{link}\">Подробнее</a>"
-    )
-    photo = image_url(entry)
-    if not photo and link:
-        photo = await page_image(session, clean(entry.get("link", "")))
-    return caption, photo
-
-async def format_gaming_post(session, source, entry):
-    original_title = plain(entry.get("title")) or "Игровая новость"
-    original_summary = plain(entry.get("summary") or entry.get("description"))
-    title = await translate_ru(session, original_title)
-    summary = await translate_ru(session, original_summary[:900]) if original_summary else "Подробности — в оригинальном материале."
-    link = html.escape(clean(entry.get("link", "")), quote=True)
-    caption = (
-        f"<b>🎮 ИГРОВЫЕ НОВОСТИ</b>\n\n"
-        f"<b>{html.escape(title[:220])}</b>\n\n"
-        f"{html.escape(summary[:650])}\n\n"
-        f"#Игры #Новости\n"
-        f"<i>Источник: {html.escape(source)}</i> · <a href=\"{link}\">Подробнее</a>"
-    )
-    photo = image_url(entry)
-    if not photo and link:
-        photo = await page_image(session, clean(entry.get("link", "")))
-    return caption, photo
-
-async def poll(bot, key, session):
-    if PAUSED[key]:
-        return
+async def collect_channel(session, key):
     conn = db()
+    added = 0
     try:
-        posted_total = 0
+        candidates = []
         for source, feed_url in FEEDS[key]:
-            if posted_total >= LIMIT:
-                break
             try:
                 feed = await asyncio.to_thread(feedparser.parse, feed_url)
-                if getattr(feed, "bozo", False):
-                    log.warning("RSS parse warning for %s: %s", source, getattr(feed, "bozo_exception", None))
-                for entry in feed.entries:
+                for entry in list(feed.entries)[:MAX_PER_FEED]:
                     link = clean(entry.get("link", ""))
                     if not link or conn.execute("SELECT 1 FROM seen WHERE url=?", (link,)).fetchone():
                         continue
                     title = plain(entry.get("title"))
                     summary = plain(entry.get("summary") or entry.get("description"))
-                    if key == "anime" and not relevant_anime(title, summary):
-                        # Record irrelevant items so they are not reconsidered forever.
+                    score = score_news(key, title, summary)
+                    if score:
+                        candidates.append((score, source, entry, link, title, summary))
+                    else:
                         conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
-                        conn.commit()
-                        continue
-                    try:
-                        if key == "anime":
-                            caption, photo = await format_anime_post(session, source, entry)
-                        else:
-                            caption, photo = await format_gaming_post(session, source, entry)
-                    except Exception:
-                        # Do not silently publish English text when translation fails.
-                        log.exception("Translation/formatting failed; skipping item: %s", link)
-                        continue
-                    try:
-                        if photo:
-                            try:
-                                await bot.send_photo(CHANNELS[key], photo=photo, caption=caption[:1024])
-                            except Exception:
-                                log.exception("Photo could not be sent; using article preview")
-                                await bot.send_message(CHANNELS[key], caption, disable_web_page_preview=False)
-                        else:
-                            await bot.send_message(CHANNELS[key], caption, disable_web_page_preview=False)
-                    except Exception:
-                        log.exception("Telegram publish failed: %s", link)
-                        continue
-                    conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
-                    conn.commit()
-                    posted_total += 1
-                    if posted_total >= LIMIT:
-                        break
+                conn.commit()
             except Exception:
                 log.exception("RSS source failed: %s", source)
+        # Highest-value stories first; close scores retain newest-first ordering.
+        candidates.sort(key=lambda item: (item[0], getattr(item[2], "published_parsed", None) or (0,)*9), reverse=True)
+        for score, source, entry, link, original_title, original_summary in candidates:
+            try:
+                title = await translate_ru(session, original_title)
+                summary = await translate_ru(session, original_summary[:900]) if original_summary else ""
+                caption = format_caption(key, source, title, summary, original_title, link)
+                photo = image_url(entry) or await page_image(session, link)
+                published = entry.get("published", "") or entry.get("updated", "")
+                conn.execute("""INSERT OR IGNORE INTO queue
+                    (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status)
+                    VALUES (?,?,?,?,?,?,?,?,?,?, 'pending')""",
+                    (link, key, caption, photo, score, title, extract_tags(key, original_title, title), source, published, datetime.now(timezone.utc).isoformat()))
+                if conn.total_changes: added += 1
+                conn.commit()
+            except Exception:
+                log.exception("Could not prepare queued item: %s", link)
+        log.info("Collected %d queued stories for %s", added, key)
     finally:
         conn.close()
 
-async def worker(bot, session):
+async def collect_worker(session):
     while True:
         for key in ("anime", "gaming"):
+            if not PAUSED[key]:
+                try: await collect_channel(session, key)
+                except Exception: log.exception("Collection failed for %s", key)
+        await asyncio.sleep(POLL_INTERVAL * 60)
+
+def pending_count(conn, channel):
+    return conn.execute("SELECT COUNT(*) FROM queue WHERE status='pending' AND channel=?", (channel,)).fetchone()[0]
+
+async def publish_one(bot):
+    conn = db()
+    try:
+        now = datetime.now(timezone.utc)
+        last = setting(conn, "last_post_at", "")
+        if last:
             try:
-                await poll(bot, key, session)
-            except Exception:
-                log.exception("Polling failed: %s", key)
-        await asyncio.sleep(INTERVAL * 60)
+                if (now - datetime.fromisoformat(last)).total_seconds() < POST_INTERVAL * 60: return
+            except ValueError: pass
+        last_channel = setting(conn, "last_channel", "gaming")
+        # Alternate channels when both have items; do not let one channel monopolize the queue.
+        preferred = "anime" if last_channel == "gaming" else "gaming"
+        order = [preferred, "gaming" if preferred == "anime" else "anime"]
+        row = None
+        for key in order:
+            if PAUSED[key]: continue
+            posted_today = conn.execute("SELECT COUNT(*) FROM seen WHERE channel=? AND posted>=?", (key, now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat())).fetchone()[0]
+            if posted_today >= DAILY_CAP: continue
+            row = conn.execute("SELECT id,url,channel,caption,photo FROM queue WHERE status='pending' AND channel=? ORDER BY score DESC, created_at ASC LIMIT 1", (key,)).fetchone()
+            if row: break
+        if not row: return
+        item_id, url, key, caption, photo = row
+        try:
+            if photo:
+                try: await bot.send_photo(CHANNELS[key], photo=photo, caption=caption[:1024])
+                except Exception:
+                    log.exception("Photo send failed; fallback to link preview")
+                    await bot.send_message(CHANNELS[key], caption, disable_web_page_preview=False)
+            else:
+                await bot.send_message(CHANNELS[key], caption, disable_web_page_preview=False)
+        except Exception:
+            log.exception("Publish failed: %s", url)
+            return
+        stamp = now.isoformat()
+        conn.execute("UPDATE queue SET status='posted' WHERE id=?", (item_id,))
+        conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (url, key, stamp))
+        set_setting(conn, "last_post_at", stamp)
+        set_setting(conn, "last_channel", key)
+        conn.commit()
+        log.info("Published %s item %s", key, url)
+    finally:
+        conn.close()
+
+async def publisher_worker(bot):
+    while True:
+        try: await publish_one(bot)
+        except Exception: log.exception("Publisher loop failed")
+        await asyncio.sleep(20)
 
 def admin(message):
     return bool(message.from_user and message.from_user.id in ADMINS)
 
 async def start(message):
-    await message.answer(
-        "NewsMuds: AniMuds публикует отобранные анонсы, даты премьер, трейлеры, новости манги и фильмов. "
-        "Иностранные новости переводятся на русский; если перевод не удался, публикация пропускается."
-    )
+    await message.answer("NewsMuds: два канала, отбор новостей, перевод на русский и публикация из очереди без спама. Команды: /status, /queue.")
 
 async def show_id(message):
     await message.answer("Твой Telegram ID: " + str(message.from_user.id if message.from_user else "неизвестен"))
 
 async def sources(message):
-    if not admin(message):
-        return
-    lines = ["AniMuds:"] + [f"• {name}: {url}" for name, url in FEEDS["anime"]] + ["", "GameMuds:"] + [f"• {name}: {url}" for name, url in FEEDS["gaming"]]
+    if not admin(message): return
+    lines = ["AniMuds:"] + [f"• {n}: {u}" for n,u in FEEDS["anime"]] + ["", "GameMuds:"] + [f"• {n}: {u}" for n,u in FEEDS["gaming"]]
     await message.answer("\n".join(lines), disable_web_page_preview=True)
 
 async def status(message):
-    if admin(message):
+    if not admin(message): return
+    conn = db()
+    try:
         await message.answer(
-            "AniMuds: " + ("пауза" if PAUSED["anime"] else "активен") +
-            "\nGameMuds: " + ("пауза" if PAUSED["gaming"] else "активен") +
-            "\nПеревод на русский: " + ("включён" if TRANSLATE else "выключен")
+            f"AniMuds: {'пауза' if PAUSED['anime'] else 'активен'} · очередь {pending_count(conn,'anime')} · сегодня {conn.execute('SELECT COUNT(*) FROM seen WHERE channel=? AND posted>=?',('anime',datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0).isoformat())).fetchone()[0]}/{DAILY_CAP}\n"
+            f"GameMuds: {'пауза' if PAUSED['gaming'] else 'активен'} · очередь {pending_count(conn,'gaming')} · сегодня {conn.execute('SELECT COUNT(*) FROM seen WHERE channel=? AND posted>=?',('gaming',datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0).isoformat())).fetchone()[0]}/{DAILY_CAP}\n"
+            f"Сбор: раз в {POLL_INTERVAL} мин. · Публикация: раз в {POST_INTERVAL} мин. · Перевод: {'включён' if TRANSLATE else 'выключен'}"
         )
+    finally: conn.close()
+
+async def queue_command(message):
+    if not admin(message): return
+    conn = db()
+    try:
+        rows = conn.execute("SELECT channel,score,title FROM queue WHERE status='pending' ORDER BY score DESC,created_at ASC LIMIT 12").fetchall()
+        if not rows:
+            await message.answer("Очередь пуста.")
+            return
+        lines = ["<b>Очередь публикаций:</b>"]
+        for key, score, title in rows:
+            lines.append(f"• {'AniMuds' if key == 'anime' else 'GameMuds'} · {score}/100 — {html.escape(title[:100])}")
+        await message.answer("\n".join(lines))
+    finally: conn.close()
+
+async def set_post_interval(message):
+    global POST_INTERVAL
+    if not admin(message): return
+    raw = (message.text or "").partition(" ")[2].strip()
+    if raw not in ("2", "5", "10"):
+        await message.answer("Использование: /setpostinterval 2, 5 или 10")
+        return
+    POST_INTERVAL = int(raw)
+    await message.answer(f"Интервал публикации установлен: {POST_INTERVAL} мин.")
 
 async def pause(message):
-    if not admin(message):
-        return
+    if not admin(message): return
     target = (message.text or "").partition(" ")[2].strip().lower() or "all"
-    if target in ("anime", "animuds", "all"):
-        PAUSED["anime"] = True
-    if target in ("gaming", "gamemuds", "all"):
-        PAUSED["gaming"] = True
+    if target in ("anime", "animuds", "all"): PAUSED["anime"] = True
+    if target in ("gaming", "gamemuds", "all"): PAUSED["gaming"] = True
     await message.answer("Пауза: " + target)
 
 async def resume(message):
-    if not admin(message):
-        return
+    if not admin(message): return
     target = (message.text or "").partition(" ")[2].strip().lower() or "all"
-    if target in ("anime", "animuds", "all"):
-        PAUSED["anime"] = False
-    if target in ("gaming", "gamemuds", "all"):
-        PAUSED["gaming"] = False
+    if target in ("anime", "animuds", "all"): PAUSED["anime"] = False
+    if target in ("gaming", "gamemuds", "all"): PAUSED["gaming"] = False
     await message.answer("Возобновлено: " + target)
 
 async def testpost(message):
-    if not admin(message):
-        return
+    if not admin(message): return
     target = (message.text or "").partition(" ")[2].strip().lower() or "all"
-    targets = []
-    if target in ("anime", "animuds", "all"):
-        targets.append(("anime", "AniMuds"))
-    if target in ("gaming", "gamemuds", "all"):
-        targets.append(("gaming", "GameMuds"))
-    if not targets:
-        await message.answer("Использование: /testpost anime, /testpost gaming или /testpost all")
-        return
-    for key, label in targets:
-        await message.bot.send_message(
-            CHANNELS[key],
-            "<b>ТЕСТОВАЯ ПУБЛИКАЦИЯ NEWSMUDS</b>\n\nБот подключён к каналу. Это проверочный пост — его можно удалить."
-        )
-    await message.answer("Тестовая публикация отправлена: " + ", ".join(label for _, label in targets))
+    for key in (("anime","gaming") if target == "all" else (("anime",) if target in ("anime","animuds") else ("gaming",))):
+        await message.bot.send_message(CHANNELS[key], "<b>ТЕСТОВАЯ ПУБЛИКАЦИЯ NEWSMUDS</b>\n\nБот подключён к каналу. Это проверочный пост — его можно удалить.")
+    await message.answer("Тестовая публикация отправлена.")
 
 async def test_translation(message):
-    if not admin(message):
-        return
+    if not admin(message): return
     sample = "The second season of the anime has been officially announced. A new trailer reveals the October 2027 premiere."
     try:
-        async with aiohttp.ClientSession() as session:
-            result = await translate_ru(session, sample)
+        async with aiohttp.ClientSession() as session: result = await translate_ru(session, sample)
         await message.answer("<b>Проверка перевода:</b>\n" + html.escape(result))
     except Exception as exc:
         log.exception("Translation test failed")
         await message.answer("Перевод сейчас не работает: " + html.escape(str(exc))[:700])
 
 async def health(_):
-    return web.json_response({"status": "ok", "bot_configured": bool(TOKEN), "translation_enabled": TRANSLATE})
+    return web.json_response({"status":"ok","bot_configured":bool(TOKEN),"translation_enabled":TRANSLATE,"poll_interval":POLL_INTERVAL,"post_interval":POST_INTERVAL})
 
 async def main():
     db().close()
@@ -416,7 +437,7 @@ async def main():
     app.router.add_get("/health", health)
     runner = web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "8080"))).start()
+    await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT","8080"))).start()
     if not TOKEN:
         log.warning("BOT_TOKEN missing; health-only mode")
         await asyncio.Event().wait()
@@ -431,12 +452,16 @@ async def main():
     dispatcher.message.register(sources, Command("sources"))
     dispatcher.message.register(testpost, Command("testpost"))
     dispatcher.message.register(test_translation, Command("testtranslation"))
+    dispatcher.message.register(queue_command, Command("queue"))
+    dispatcher.message.register(set_post_interval, Command("setpostinterval"))
     async with aiohttp.ClientSession() as session:
-        task = asyncio.create_task(worker(bot, session))
+        collectors = asyncio.create_task(collect_worker(session))
+        publisher = asyncio.create_task(publisher_worker(bot))
         try:
             await dispatcher.start_polling(bot)
         finally:
-            task.cancel()
+            collectors.cancel()
+            publisher.cancel()
             await bot.session.close()
             await runner.cleanup()
 
