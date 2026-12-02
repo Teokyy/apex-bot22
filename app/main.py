@@ -1,9 +1,11 @@
-import asyncio, hashlib, html, logging, os, sqlite3
+import asyncio, hashlib, html, logging, os, re, sqlite3
 from pathlib import Path
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urlunsplit
 import feedparser
 from aiogram import Bot, Dispatcher
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
 from aiogram.filters import Command
 from aiohttp import web
 
@@ -31,7 +33,10 @@ def clean(url):
 
 def format_post(source,e):
  title=html.escape((e.get('title') or 'Новость')[:250])
- summary=html.escape((e.get('summary') or 'Подробности — по ссылке.')[:500])
+ raw=e.get('summary') or e.get('description') or ''
+ summary=html.unescape(re.sub(r'<[^>]+>',' ',raw))
+ summary=re.sub(r'\\s+',' ',summary).strip()
+ summary=html.escape((summary[:500].rsplit(' ',1)[0] + ('…' if len(summary)>500 else '')) or 'Подробности — по ссылке.')
  link=html.escape(clean(e.get('link','')),quote=True)
  return '<b>'+title+'</b>\\n\\n'+summary+'\\n\\n📰 '+html.escape(source)+'\\n<a href="'+link+'">Источник</a>'
 
@@ -62,6 +67,11 @@ async def worker(bot):
 
 def admin(m): return bool(m.from_user and m.from_user.id in ADMINS)
 async def start(m): await m.answer('NewsMuds: новости AniMuds и GameMuds.')
+async def show_id(m): await m.answer('Твой Telegram ID: '+str(m.from_user.id if m.from_user else 'неизвестен'))
+async def sources(m):
+ if not admin(m): return
+ lines=['AniMuds:']+[f'• {n}: {u}' for n,u in FEEDS['anime']]+['','GameMuds:']+[f'• {n}: {u}' for n,u in FEEDS['gaming']]
+ await m.answer('\\n'.join(lines),disable_web_page_preview=True)
 async def status(m):
  if admin(m): await m.answer('AniMuds: '+('пауза' if PAUSED['anime'] else 'активен')+'\\nGameMuds: '+('пауза' if PAUSED['gaming'] else 'активен'))
 async def pause(m):
@@ -84,8 +94,8 @@ async def main():
  runner=web.AppRunner(app); await runner.setup(); await web.TCPSite(runner,'0.0.0.0',int(os.getenv('PORT','8080'))).start()
  if not TOKEN:
   log.warning('BOT_TOKEN missing; health-only mode'); await asyncio.Event().wait(); return
- bot=Bot(TOKEN); dp=Dispatcher()
- dp.message.register(start,Command('start')); dp.message.register(status,Command('status')); dp.message.register(pause,Command('pause')); dp.message.register(resume,Command('resume'))
+ bot=Bot(TOKEN,default=DefaultBotProperties(parse_mode=ParseMode.HTML)); dp=Dispatcher()
+ dp.message.register(start,Command('start')); dp.message.register(show_id,Command('id')); dp.message.register(status,Command('status')); dp.message.register(pause,Command('pause')); dp.message.register(resume,Command('resume')); dp.message.register(sources,Command('sources'))
  task=asyncio.create_task(worker(bot))
  try: await dp.start_polling(bot)
  finally: task.cancel(); await bot.session.close(); await runner.cleanup()
