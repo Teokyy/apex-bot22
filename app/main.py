@@ -35,6 +35,9 @@ PAUSED = {"anime": False, "gaming": False}
 SHIKIMORI_POPULARITY_THRESHOLD = max(1, int(os.getenv("SHIKIMORI_POPULARITY_THRESHOLD", "500")))
 SHIKIMORI_RECOMMEND_SCORE = min(10.0, max(0.0, float(os.getenv("SHIKIMORI_RECOMMEND_SCORE", "7.5"))))
 SHIKIMORI_CACHE = {}
+STEAM_CACHE = {}
+STEAM_RECOMMEND_PERCENT = max(0, min(100, int(os.getenv("STEAM_RECOMMEND_PERCENT", "85"))))
+STEAM_POPULARITY_REVIEW_THRESHOLD = max(1, int(os.getenv("STEAM_POPULARITY_REVIEW_THRESHOLD", "5000")))
 
 FEEDS = {
     "anime": [
@@ -325,6 +328,20 @@ async def shikimori_recommendation(session, original_title, original_summary):
         details += f"\\n<b>Оценка Shikimori:</b> {score:.2f}/10"
         if score >= SHIKIMORI_RECOMMEND_SCORE:
             details += "\\n<b>Советуем присмотреться к просмотру.</b>"
+        try:
+            anime_id = int(match.get("id") or 0)
+            if anime_id:
+                async with session.get(f"https://shikimori.one/api/animes/{anime_id}", headers=HEADERS, timeout=HTTP_TIMEOUT) as detail_response:
+                    detail_response.raise_for_status()
+                    detail = await detail_response.json(content_type=None)
+                dubbers = detail.get("fandubbers") or []
+                if dubbers:
+                    names = ", ".join(plain(x.get("name") if isinstance(x, dict) else x) for x in dubbers[:3])
+                    details += f"\n<b>Русская озвучка:</b> есть ({html.escape(names[:120])})"
+                else:
+                    details += "\n<b>Русская озвучка:</b> не указана в Shikimori"
+        except Exception:
+            details += "\n<b>Русская озвучка:</b> нет подтверждённых данных"
         if match.get("url"):
             details += f' · <a href="{html.escape(match["url"], quote=True)}">карточка</a>'
         SHIKIMORI_CACHE[cache_key] = details
@@ -333,13 +350,111 @@ async def shikimori_recommendation(session, original_title, original_summary):
         log.warning("Shikimori lookup failed for %r", query, exc_info=True)
         return ""
 
-def format_caption(channel, source, title, summary, original_title, link, anime_extra=""):
+def extract_trailer_link(entry, article_url, page_html=""):
+    candidates = []
+    raw = str(entry.get("summary") or entry.get("description") or "")
+    for html_source in (raw, page_html):
+        for href, label in re.findall(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', html_source, re.I | re.S):
+            label_text = plain(label).lower()
+            href = html.unescape(href.strip())
+            if re.search(r"trailer|teaser|youtube|youtu\.be|video|pv\b|трейлер|тизер|видео", label_text + " " + href, re.I):
+                full = urljoin(article_url, href)
+                if full.startswith(("https://", "http://")):
+                    candidates.append(full)
+        for href in re.findall(r'(?:src|href)=["\']([^"\']*(?:youtube\.com/embed/|youtu\.be/)[^"\']*)["\']', html_source, re.I):
+            full = urljoin(article_url, html.unescape(href))
+            if full.startswith(("https://", "http://")):
+                candidates.append(full)
+    return next((url for url in candidates if "youtube.com" in url or "youtu.be" in url), candidates[0] if candidates else "")
+
+async def article_trailer_link(session, entry, article_url, title, summary):
+    found = extract_trailer_link(entry, article_url)
+    if found:
+        return found
+    if not re.search(r"trailer|teaser|gameplay video|pv\b|трейлер|тизер", title + " " + summary, re.I):
+        return ""
+    try:
+        async with session.get(article_url, headers=HEADERS, timeout=HTTP_TIMEOUT, allow_redirects=True) as response:
+            if response.status >= 400:
+                return ""
+            page = await response.text(errors="ignore")
+        return extract_trailer_link(entry, article_url, page)
+    except Exception:
+        log.debug("Could not extract trailer link from %s", article_url, exc_info=True)
+        return ""
+
+def game_title_matches(candidate, title, summary):
+    candidate = re.sub(r"[^a-zа-яё0-9 ]", " ", (candidate or "").lower())
+    corpus = re.sub(r"[^a-zа-яё0-9 ]", " ", (title + " " + summary).lower())
+    candidate = re.sub(r"\s+", " ", candidate).strip()
+    corpus_words = set(re.sub(r"\s+", " ", corpus).split())
+    words = [w for w in candidate.split() if len(w) > 2]
+    return bool(words) and sum(1 for word in words if word in corpus_words) / len(words) >= 0.65
+
+async def steam_game_info(session, original_title, original_summary):
+    query = plain(original_title)[:100]
+    if not query:
+        return ""
+    cache_key = query.lower()
+    if cache_key in STEAM_CACHE:
+        return STEAM_CACHE[cache_key]
+    try:
+        async with session.get("https://store.steampowered.com/api/storesearch/",
+            params={"term": query, "l": "russian", "cc": "ru"}, headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
+            response.raise_for_status()
+            search_data = await response.json(content_type=None)
+        items = search_data.get("items") or []
+        game = next((item for item in items if game_title_matches(item.get("name", ""), original_title, original_summary)), None)
+        if not game:
+            STEAM_CACHE[cache_key] = ""
+            return ""
+        app_id = int(game["id"])
+        async with session.get("https://store.steampowered.com/api/appdetails/",
+            params={"appids": app_id, "l": "russian", "cc": "ru"}, headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
+            response.raise_for_status()
+            app_data = await response.json(content_type=None)
+        payload = (app_data.get(str(app_id)) or {}).get("data") or {}
+        if not payload:
+            STEAM_CACHE[cache_key] = ""
+            return ""
+        name = plain(payload.get("name") or game.get("name") or "")
+        description = plain(payload.get("short_description") or "")
+        details = f"<b>Что это за игра:</b> {html.escape(name)}"
+        if description:
+            details += f" — {html.escape(description[:260])}"
+        try:
+            async with session.get(f"https://store.steampowered.com/appreviews/{app_id}",
+                params={"json": 1, "language": "all", "num_per_page": 0}, headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
+                response.raise_for_status()
+                review_data = await response.json(content_type=None)
+            review = review_data.get("query_summary") or {}
+            positive = int(review.get("total_positive") or 0)
+            negative = int(review.get("total_negative") or 0)
+            total = positive + negative
+            if total:
+                percent = positive * 100 / total
+                details += f"\n<b>Оценка Steam:</b> {percent:.0f}% положительных отзывов ({total:,} отзывов)"
+                if total < STEAM_POPULARITY_REVIEW_THRESHOLD:
+                    details += "\n<b>Игра малоизвестна по числу отзывов Steam.</b>"
+                if percent >= STEAM_RECOMMEND_PERCENT and total >= 100:
+                    details += "\n<b>Можно рекомендовать к знакомству.</b>"
+        except Exception:
+            log.debug("Steam reviews unavailable for app %s", app_id, exc_info=True)
+        details += f' · <a href="https://store.steampowered.com/app/{app_id}/">страница в Steam</a>'
+        STEAM_CACHE[cache_key] = details
+        return details
+    except Exception:
+        log.warning("Steam lookup failed for %r", query, exc_info=True)
+        return ""
+
+def format_caption(channel, source, title, summary, original_title, link, anime_extra="", trailer_link=""):
     category = classify_anime(original_title, summary)[0] if channel == "anime" else "🎮 ИГРОВЫЕ НОВОСТИ"
     tags = extract_tags(channel, original_title, title)
-    extra = f"\\n\\n{anime_extra}" if channel == "anime" and anime_extra else ""
-    return (f"<b>{category}</b>\\n\\n<b>{html.escape(title[:180])}</b>\\n\\n"
-            f"{html.escape((summary or 'Подробности — в оригинальном материале.')[:430])}{extra}\\n\\n"
-            f"{tags}\\n<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Подробнее</a>")
+    extra = f"\n\n{anime_extra}" if anime_extra else ""
+    trailer = f'\n\n🎬 <a href="{html.escape(trailer_link, quote=True)}">Смотреть трейлер</a>' if trailer_link else ""
+    return (f"<b>{category}</b>\n\n<b>{html.escape(title[:180])}</b>\n\n"
+            f"{html.escape((summary or 'Подробности — в оригинальном материале.')[:430])}{extra}{trailer}\n\n"
+            f"{tags}\n<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Подробнее</a>")
 
 async def collect_channel(session, key):
     conn = db()
@@ -374,7 +489,9 @@ async def collect_channel(session, key):
                 title = await translate_ru(session, original_title)
                 summary = await translate_ru(session, original_summary[:900]) if original_summary else ""
                 anime_extra = await shikimori_recommendation(session, original_title, original_summary) if key == "anime" else ""
-                caption = format_caption(key, source, title, summary, original_title, link, anime_extra)
+                gaming_extra = await steam_game_info(session, original_title, original_summary) if key == "gaming" else ""
+                trailer_link = await article_trailer_link(session, entry, link, original_title, original_summary)
+                caption = format_caption(key, source, title, summary, original_title, link, anime_extra or gaming_extra, trailer_link)
                 photo = image_url(entry) or await page_image(session, link)
                 parsed_date = entry.get("published_parsed") or entry.get("updated_parsed")
                 published = datetime(*parsed_date[:6], tzinfo=timezone.utc).isoformat() if parsed_date else ""
