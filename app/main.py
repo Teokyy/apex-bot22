@@ -1,7 +1,7 @@
 import asyncio, html, logging, os, re, sqlite3
 from pathlib import Path
 from datetime import datetime, timezone
-from urllib.parse import urlsplit, urlunsplit, urlencode
+from urllib.parse import urlsplit, urlunsplit, urljoin
 import aiohttp
 import feedparser
 from aiogram import Bot, Dispatcher
@@ -82,6 +82,22 @@ def image_url(entry):
  for candidate in candidates:
   if candidate.startswith('//'): candidate='https:'+candidate
   if candidate.startswith('https://') or candidate.startswith('http://'): return candidate
+ return None
+
+async def page_image(session,link):
+ try:
+  async with session.get(link,timeout=HTTP_TIMEOUT,headers={'User-Agent':'Mozilla/5.0 (compatible; NewsMuds/1.0)'},allow_redirects=True) as response:
+   if response.status >= 400: return None
+   page=await response.text(errors='ignore')
+  for pattern in (r'<meta[^>]+property=[\\"\\']og:image[\\"\\'][^>]+content=[\\"\\']([^\\"\\']+)',
+                  r'<meta[^>]+content=[\\"\\']([^\\"\\']+)[\\"\\'][^>]+property=[\\"\\']og:image[\\"\\']',
+                  r'<meta[^>]+name=[\\"\\']twitter:image[\\"\\'][^>]+content=[\\"\\']([^\\"\\']+)'):
+   match=re.search(pattern,page,re.I)
+   if match:
+    candidate=urljoin(link,html.unescape(match.group(1)))
+    if candidate.startswith(('https://','http://')): return candidate
+ except Exception:
+  log.debug('Could not extract article image: %s',link,exc_info=True)
  return None
 
 def anime_category(title,summary):
