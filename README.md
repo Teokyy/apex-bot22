@@ -1,39 +1,47 @@
 # NewsMuds
 
 Telegram RSS publisher for two channels:
-- AniMuds: anime and manga news
-- GameMuds: PC gaming and game industry news
+- **AniMuds** — curated anime, manga and film announcements.
+- **GameMuds** — curated game announcements, release dates, trailers, major updates and industry news.
 
-## Deployment
+## How publishing works
+
+1. RSS feeds are collected every `POLL_INTERVAL_MINUTES` (default: 10).
+2. Stories are filtered and scored by editorial importance. Reviews, merchandise, discounts, minor patches and low-value items are excluded.
+3. Accepted stories are translated into Russian and placed in a persistent SQLite queue. A failed translation is skipped; English text is never published as a fallback.
+4. The publisher sends one queued story every `POST_INTERVAL_MINUTES` (default: 5; set to 2 for a faster pace). It alternates AniMuds and GameMuds when both have queued stories and prioritizes higher editorial scores.
+5. Duplicate URLs are suppressed. Each channel has a daily cap (`MAX_POSTS_PER_DAY_PER_CHANNEL`, default: 12). Stale stories are not intentionally backfilled by the RSS collector; queue contents can be reviewed with `/queue`.
+
+Posts include a category, short translated lead, source link and relevant franchise/game hashtags (up to five tags).
+
+## Railway configuration
 
 Deploy the `main` branch to Railway. Mount a persistent volume at `/data` and configure:
 
-- `BOT_TOKEN` — token of the existing Telegram bot (store only in Railway Variables)
+- `BOT_TOKEN` — bot token (keep it secret in Railway Variables)
 - `ADMIN_IDS` — comma-separated Telegram numeric user IDs
 - `ANIME_CHANNEL=@animuds`
 - `GAMING_CHANNEL=@gamemuds`
 - `DATABASE_PATH=/data/news.db`
-- `POLL_INTERVAL_MINUTES=15`
-- `MAX_POSTS_PER_FEED=2`
-- `TIMEZONE=Europe/Moscow`
+- `POLL_INTERVAL_MINUTES=10`
+- `POST_INTERVAL_MINUTES=5` (allowed admin command values: 2, 5 or 10)
+- `MAX_POSTS_PER_FEED=12`
+- `MAX_POSTS_PER_DAY_PER_CHANNEL=12`
+- `TRANSLATE_TO_RUSSIAN=true`
 - `PORT=8080`
 
 Add the bot as an administrator to both channels with permission to post messages.
 
 ## Admin commands
 
-- `/id` — show your Telegram numeric ID (available before admin configuration)
-- `/status` — show publishing pause state
-- `/pause [anime|gaming|all]` — pause publishing
-- `/resume [anime|gaming|all]` — resume publishing
-- `/sources` — show configured RSS feeds
-- `/testpost anime`, `/testpost gaming`, or `/testpost all` — send a clearly marked test message to the selected channel(s)
+- `/id` — show your Telegram numeric ID
+- `/status` — pause state, queue sizes, daily counters and intervals
+- `/queue` — up to 12 next stories with their editorial scores
+- `/setpostinterval 2|5|10` — change publishing pace for the current process
+- `/pause [anime|gaming|all]` — pause collection and publication for a channel
+- `/resume [anime|gaming|all]` — resume a channel
+- `/sources` — list RSS sources
+- `/testtranslation` — test Russian translation
+- `/testpost anime|gaming|all` — send a clearly marked test message
 
-Only IDs listed in `ADMIN_IDS` can use management and test-publication commands.
-
-## Current RSS sources
-
-Anime: Anime News Network, MyAnimeList.
-Gaming: PC Gamer, Gematsu, Steam news.
-
-Posts are deduplicated by normalized source URL in SQLite. The SQLite database must remain on the persistent `/data` volume.
+Only IDs listed in `ADMIN_IDS` can use management commands. SQLite must remain on the persistent `/data` volume.
