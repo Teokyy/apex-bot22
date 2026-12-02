@@ -237,10 +237,10 @@ async def send_long_text(bot, channel, text_value):
         if len(remaining) <= 4096:
             chunk, remaining = remaining, ""
         else:
-            cut = remaining.rfind("\\n", 0, 4096)
+            cut = remaining.rfind("\n", 0, 4096)
             if cut < 1500:
                 cut = 4096
-            chunk, remaining = remaining[:cut], remaining[cut:].lstrip("\\n")
+            chunk, remaining = remaining[:cut], remaining[cut:].lstrip("\n")
         await bot.send_message(channel, chunk, disable_web_page_preview=True)
 
 async def publish_editorial(bot, channel, caption, photo=None, session=None):
