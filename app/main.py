@@ -238,7 +238,7 @@ def extract_tags(channel, original_title, translated_title):
     for candidate in candidates:
         candidate = candidate[0] if isinstance(candidate, tuple) else candidate
         tag = slug_tag(candidate)
-        if tag and tag.lower() not in {x.lower() for x in tags} and tag.lower() not in {"#the", "#this", "#new", "#official", "#anime", "#game", "#games"}:
+        if tag and tag.lower() not in {x.lower() for x in tags} and tag.lower() not in {"#the", "#this", "#new", "#official", "#anime", "#game", "#games", "#season", "#chapter", "#volume", "#trailer", "#announced", "#release"}:
             tags.append(tag)
         if len(tags) >= 5: break
     if len(tags) == 2:
