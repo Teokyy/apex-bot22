@@ -590,6 +590,12 @@ async def collect_channel(session, key):
                 summary = await translate_ru(session, original_summary[:1800 if key == "anime" else 900]) if original_summary else ""
                 anime_extra = await shikimori_recommendation(session, original_title, original_summary) if key == "anime" else ""
                 gaming_extra = await steam_game_info(session, original_title, original_summary) if key == "gaming" else ""
+                # Top-500 Shikimori anime receive an emergency-priority score.
+                # This is deliberately separate from the ordinary 0-100 editorial score.
+                if key == "anime":
+                    popularity_match = re.search(r"место №(\\d+)", anime_extra)
+                    if popularity_match and int(popularity_match.group(1)) <= 500:
+                        score = 200
                 trailer_link = await article_trailer_link(session, entry, link, original_title, original_summary)
                 caption = format_caption(key, source, title, summary, original_title, link, anime_extra or gaming_extra, trailer_link)
                 photo = image_url(entry) or await page_image(session, link)
@@ -623,21 +629,34 @@ async def publish_one(bot):
     try:
         now = datetime.now(timezone.utc)
         last = setting(conn, "last_post_at", "")
-        if last:
-            try:
-                if (now - datetime.fromisoformat(last)).total_seconds() < POST_INTERVAL * 60: return
-            except ValueError: pass
-        last_channel = setting(conn, "last_channel", "gaming")
-        # Alternate channels when both have items; do not let one channel monopolize the queue.
-        preferred = "anime" if last_channel == "gaming" else "gaming"
-        order = [preferred, "gaming" if preferred == "anime" else "anime"]
-        row = None
-        for key in order:
-            if PAUSED[key]: continue
-            row = conn.execute("SELECT id,url,channel,caption,photo FROM queue WHERE status='pending' AND channel=? AND (published_at='' OR published_at IS NULL OR published_at>=?) ORDER BY score DESC, created_at ASC LIMIT 1", (key, (now - timedelta(hours=48)).isoformat())).fetchone()
-            conn.execute("UPDATE queue SET status='expired' WHERE channel=? AND status='pending' AND published_at<>'' AND published_at IS NOT NULL AND published_at<?", (key, (now - timedelta(hours=48)).isoformat()))
-            conn.commit()
-            if row: break
+        # Emergency items (top-500 anime) bypass the ordinary two-minute cooldown.
+        urgent_row = conn.execute(
+            "SELECT id,url,channel,caption,photo FROM queue "
+            "WHERE status='pending' AND score>=200 AND (published_at='' OR published_at IS NULL OR published_at>=?) "
+            "ORDER BY score DESC, created_at ASC LIMIT 1",
+            ((now - timedelta(hours=48)).isoformat(),)
+        ).fetchone()
+        if urgent_row and PAUSED.get(urgent_row[2], False):
+            urgent_row = None
+        if urgent_row:
+            row = urgent_row
+            log.info("Urgent publication bypasses cooldown: %s", row[1])
+        else:
+            if last:
+                try:
+                    if (now - datetime.fromisoformat(last)).total_seconds() < POST_INTERVAL * 60: return
+                except ValueError: pass
+            last_channel = setting(conn, "last_channel", "gaming")
+            # Alternate channels when both have items; do not let one channel monopolize the queue.
+            preferred = "anime" if last_channel == "gaming" else "gaming"
+            order = [preferred, "gaming" if preferred == "anime" else "anime"]
+            row = None
+            for key in order:
+                if PAUSED[key]: continue
+                row = conn.execute("SELECT id,url,channel,caption,photo FROM queue WHERE status='pending' AND channel=? AND (published_at='' OR published_at IS NULL OR published_at>=?) ORDER BY score DESC, created_at ASC LIMIT 1", (key, (now - timedelta(hours=48)).isoformat())).fetchone()
+                conn.execute("UPDATE queue SET status='expired' WHERE channel=? AND status='pending' AND published_at<>'' AND published_at IS NOT NULL AND published_at<?", (key, (now - timedelta(hours=48)).isoformat()))
+                conn.commit()
+                if row: break
         if not row: return
         item_id, url, key, caption, photo = row
         try:
@@ -707,7 +726,8 @@ async def queue_command(message):
             return
         lines = ["<b>Очередь публикаций:</b>"]
         for key, score, title in rows:
-            lines.append(f"• {'AniMuds' if key == 'anime' else 'GameMuds'} · {score}/100 — {html.escape(title[:100])}")
+            priority = "🚨 СРОЧНО" if score >= 200 else f"{score}/100"
+            lines.append(f"• {'AniMuds' if key == 'anime' else 'GameMuds'} · {priority} — {html.escape(title[:100])}")
         await message.answer("\n".join(lines))
     finally: conn.close()
 
