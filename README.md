@@ -1,16 +1,16 @@
 # NewsMuds
 
 Telegram RSS publisher for two channels:
-- **AniMuds** — curated anime, manga and film announcements.
-- **GameMuds** — curated game announcements, release dates, trailers, major updates and industry news.
+- **AniMuds** — anime, manga and film news from international and Japanese-language sources (including AnimeAnime.jp and Comic Natalie), translated into Russian.
+- **GameMuds** — broad coverage from gaming publications and game news feeds: reviews, guides, patches, releases, announcements, esports and industry stories.
 
 ## How publishing works
 
 1. RSS feeds are collected every `POLL_INTERVAL_MINUTES` (default: 10).
-2. Stories are filtered and scored by editorial importance. Reviews, merchandise, discounts, minor patches and low-value items are excluded.
-3. Accepted stories are translated into Russian and placed in a persistent SQLite queue. A failed translation is skipped; English text is never published as a fallback.
+2. AniMuds applies an anime-focused editorial filter. GameMuds does not filter by article format or importance: all stories from its gaming-focused feeds are eligible.
+3. Stories are translated into Russian (including Japanese-language titles and summaries) and placed in a persistent SQLite queue. A failed translation is skipped; original foreign-language text is never published as a fallback.
 4. The publisher sends one queued story every `POST_INTERVAL_MINUTES` (default: 2; set to 2 for a faster pace). It alternates AniMuds and GameMuds when both have queued stories and prioritizes higher editorial scores.
-5. Duplicate URLs are suppressed. Each channel has a daily cap (`MAX_POSTS_PER_DAY_PER_CHANNEL`, default: 12). Stale stories are not intentionally backfilled by the RSS collector; queue contents can be reviewed with `/queue`.
+5. Duplicate URLs are suppressed. There is no daily publishing cap. Stale stories are not intentionally backfilled by the RSS collector; queue contents can be reviewed with `/queue`.
 
 Posts include a category, short translated lead, source link and relevant franchise/game hashtags (up to five tags).
 
@@ -34,7 +34,7 @@ Add the bot as an administrator to both channels with permission to post message
 ## Admin commands
 
 - `/id` — show your Telegram numeric ID
-- `/status` — pause state, queue sizes, daily counters and intervals
+- `/status` — pause state, queue sizes and intervals
 - `/queue` — up to 12 next stories with their editorial scores
 - `/setpostinterval 2|5|10` — change publishing pace for the current process
 - `/pause [anime|gaming|all]` — pause collection and publication for a channel
