@@ -86,6 +86,19 @@ async def resume(m):
  if target in ('anime','animuds','all'): PAUSED['anime']=False
  if target in ('gaming','gamemuds','all'): PAUSED['gaming']=False
  await m.answer('Возобновлено: '+target)
+async def testpost(m):
+ if not admin(m): return
+ target=(m.text or '').partition(' ')[2].strip().lower() or 'all'
+ targets=[]
+ if target in ('anime','animuds','all'): targets.append(('anime','AniMuds'))
+ if target in ('gaming','gamemuds','all'): targets.append(('gaming','GameMuds'))
+ if not targets:
+  await m.answer('Использование: /testpost anime, /testpost gaming или /testpost all')
+  return
+ for key,label in targets:
+  await m.bot.send_message(CHANNELS[key], '<b>ТЕСТОВАЯ ПУБЛИКАЦИЯ NEWSMUDS</b>\\n\\nБот подключён к каналу и может отправлять сообщения. Это проверочный пост — его можно удалить.')
+ await m.answer('Тестовая публикация отправлена: '+', '.join(label for _,label in targets))
+
 async def health(_): return web.json_response({'status':'ok','bot_configured':bool(TOKEN)})
 
 async def main():
@@ -95,7 +108,7 @@ async def main():
  if not TOKEN:
   log.warning('BOT_TOKEN missing; health-only mode'); await asyncio.Event().wait(); return
  bot=Bot(TOKEN,default=DefaultBotProperties(parse_mode=ParseMode.HTML)); dp=Dispatcher()
- dp.message.register(start,Command('start')); dp.message.register(show_id,Command('id')); dp.message.register(status,Command('status')); dp.message.register(pause,Command('pause')); dp.message.register(resume,Command('resume')); dp.message.register(sources,Command('sources')); dp.message.register(sources,Command('sources'))
+ dp.message.register(start,Command('start')); dp.message.register(show_id,Command('id')); dp.message.register(status,Command('status')); dp.message.register(pause,Command('pause')); dp.message.register(resume,Command('resume')); dp.message.register(sources,Command('sources')); dp.message.register(testpost,Command('testpost')); dp.message.register(sources,Command('sources'))
  task=asyncio.create_task(worker(bot))
  try: await dp.start_polling(bot)
  finally: task.cancel(); await bot.session.close(); await runner.cleanup()
