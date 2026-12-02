@@ -26,7 +26,6 @@ Deploy the `main` branch to Railway. Mount a persistent volume at `/data` and co
 - `POLL_INTERVAL_MINUTES=10`
 - `POST_INTERVAL_MINUTES=5` (allowed admin command values: 2, 5 or 10)
 - `MAX_POSTS_PER_FEED=12`
-- `MAX_POSTS_PER_DAY_PER_CHANNEL=12`
 - `TRANSLATE_TO_RUSSIAN=true`
 - `PORT=8080`
 
