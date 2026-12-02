@@ -35,10 +35,10 @@ def format_post(source,e):
  title=html.escape((e.get('title') or 'Новость')[:250])
  raw=e.get('summary') or e.get('description') or ''
  summary=html.unescape(re.sub(r'<[^>]+>',' ',raw))
- summary=re.sub(r'\\s+',' ',summary).strip()
+ summary=re.sub(r'\s+',' ',summary).strip()
  summary=html.escape((summary[:500].rsplit(' ',1)[0] + ('…' if len(summary)>500 else '')) or 'Подробности — по ссылке.')
  link=html.escape(clean(e.get('link','')),quote=True)
- return '<b>'+title+'</b>\\n\\n'+summary+'\\n\\n📰 '+html.escape(source)+'\\n<a href="'+link+'">Источник</a>'
+ return '<b>'+title+'</b>\n\n'+summary+'\n\n📰 '+html.escape(source)+'\n<a href="'+link+'">Источник</a>'
 
 async def poll(bot,key):
  if PAUSED[key]: return
@@ -71,9 +71,9 @@ async def show_id(m): await m.answer('Твой Telegram ID: '+str(m.from_user.id
 async def sources(m):
  if not admin(m): return
  lines=['AniMuds:']+[f'• {n}: {u}' for n,u in FEEDS['anime']]+['','GameMuds:']+[f'• {n}: {u}' for n,u in FEEDS['gaming']]
- await m.answer('\\n'.join(lines),disable_web_page_preview=True)
+ await m.answer('\n'.join(lines),disable_web_page_preview=True)
 async def status(m):
- if admin(m): await m.answer('AniMuds: '+('пауза' if PAUSED['anime'] else 'активен')+'\\nGameMuds: '+('пауза' if PAUSED['gaming'] else 'активен'))
+ if admin(m): await m.answer('AniMuds: '+('пауза' if PAUSED['anime'] else 'активен')+'\nGameMuds: '+('пауза' if PAUSED['gaming'] else 'активен'))
 async def pause(m):
  if not admin(m): return
  target=(m.text or '').partition(' ')[2].strip().lower() or 'all'
