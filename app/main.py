@@ -57,9 +57,17 @@ FEEDS = {
 ANIME_INCLUDE = re.compile(r"\b(anime|manga|manhwa|manhua|tv anime|anime film|anime movie|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|release date|airs|airing|debut|trailer|teaser|pv\b|promo|new video|cast|staff|visual|key visual|theme song|opening theme|ending theme|final chapter|serialization|serialized|manga creator|hiatus|returns to|resumes|volume \d+|film reveals|movie reveals)\b|announc\w*|adapt\w*|premier\w*|アニメ|漫画|マンガ|放送|公開|発表|制作|第[二三四五六七八九十0-9]+期|予告|キャスト|声優|ビジュアル|主題歌|最終回|連載|休載|再開", re.I)
 ANIME_EXCLUDE = re.compile(r"\b(review|reviews|episode \d+|recap|impressions|figure|figures|merch|merchandise|collaboration cafe|giveaway|sale|discount|ranking|poll|survey|gameplay|video game|mobile game|game launches|cosplay|fan art|fanart|advertisement|sponsored|box set|blu-ray sale|dvd sale|soundtrack release)\b|グッズ|フィギュア|発売|プレゼント|キャンペーン|コラボカフェ|コスプレ|ランキング|アンケート|セール", re.I)
 ANIME_STRONG = re.compile(r"\b(new season|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|gets a tv anime|anime adaptation|adaptation|release date|debut|trailer|teaser|new video|cast|staff|key visual|anime film|anime movie|final chapter|manga returns|resumes serialization)\b|announc\w*|adapt\w*|premier\w*|アニメ|漫画|マンガ|放送|公開|発表|制作|第[二三四五六七八九十0-9]+期|予告|キャスト|声優|ビジュアル|主題歌|最終回|連載|休載|再開", re.I)
-GAME_EXCLUDE = re.compile(r"\b(review|reviews|攻略|guide|walkthrough|cosplay|merch|merchandise|giveaway|discount|sale|deal|coupon|mod roundup|screenshot gallery|opinion|rumou?r roundup|weekly recap|patch notes|hotfix|minor update|driver update|hardware review|benchmark)\b", re.I)
-GAME_STRONG = re.compile(r"\b(announc\w*|reveal\w*|unveil\w*|release date|launch\w*| 출시|launches|out now|available now|early access|major update|expansion|dlc|trailer|teaser|gameplay reveal|new game|remake|remaster|sequel|world premiere|showcase|acquisition|shut down|shutdown|delayed|延期|esports|tournament|championship)\b", re.I)
-GAME_INCLUDE = re.compile(r"\b(game|gaming|pc|playstation|xbox|nintendo|steam|dlc|expansion|esports|tournament|studio|developer|publisher|trailer|release|update|patch|remake|remaster|sequel)\b", re.I)
+GAME_EXCLUDE = re.compile(r"\b(review|reviews|攻略|guide|walkthrough|cosplay|merch|merchandise|mod roundup|screenshot gallery|opinion|rumou?r roundup|weekly recap|hotfix|minor update|driver update|hardware review|benchmark|coupon)\b", re.I)
+GAME_STRONG = re.compile(r"\b(announc\w*|reveal\w*|unveil\w*|release date|launch\w*|launches|out now|available now|early access|major update|expansion|dlc|trailer|teaser|gameplay reveal|new game|remake|remaster|sequel|world premiere|showcase|acquisition|shut down|shutdown|delayed|layoffs?|cancell?ed|development|production|partnership|esports|tournament|championship|free to keep|free game|giveaway|discount|sale|free weekend)\b|раздач|бесплатн|скидк|распродаж|закрыти|увольнен|анонс|трейлер|перенос|отмен", re.I)
+GAME_INCLUDE = re.compile(r"\b(game|gaming|pc|playstation|xbox|nintendo|steam|epic games|dlc|expansion|esports|tournament|studio|developer|publisher|trailer|release|update|patch|remake|remaster|sequel)\b|игр|студи|разработчик|издател", re.I)
+GAME_STUDIOS = re.compile(r"\b(rockstar games?|rockstar north|cd projekt red|cdpr|fromsoftware|from software|naughty dog|santa monica studio|kojima productions|valve|larian studios?|bethesda|id software|capcom|square enix|bandai namco|sucker punch|insomniac games?|remedy entertainment|remedy|obsidian entertainment|blizzard entertainment|respawn entertainment|respawn|supergiant games?|team cherry|mihoyo|hoyoverse|tencent|nintendo|sony interactive|playstation studios|xbox game studios|ubisoft|electronic arts|activision|bungie|io interactive|paradox interactive|sega)\b", re.I)
+GAME_FRANCHISES = re.compile(r"\b(gta|grand theft auto|red dead redemption|the witcher|cyberpunk 2077|elden ring|dark souls|bloodborne|sekiro|baldur'?s gate|divinity original sin|half.life|portal|counter.strike|dota 2|the elder scrolls|fallout|doom|wolfenstein|resident evil|silent hill|monster hunter|final fantasy|kingdom hearts|dragon quest|metal gear|death stranding|god of war|the last of us|uncharted|marvel'?s spider.man|ghost of tsushima|horizon|assassin'?s creed|far cry|watch dogs|mass effect|dragon age|diablo|overwatch|starcraft|world of warcraft|call of duty|battlefield|forza|halo|gears of war|zelda|the legend of zelda|super mario|pokemon|minecraft|fortnite|valorant|league of legends|apex legends|hades|hollow knight|silksong|stardew valley|arc raiders|kingdom come|civilization|total war|persona|yakuza|like a dragon)\b", re.I)
+GAME_MAJOR_EVENT = re.compile(r"\b(announc\w*|reveal\w*|unveil\w*|release date|launch\w*|premiere|out now|available now|early access|major update|expansion|dlc|trailer|teaser|gameplay reveal|new game|remake|remaster|sequel|world premiere|showcase|acquisition|shut down|shutdown|delayed|layoffs?|cancell?ed|development|production|partnership|record.?breaking|million copies|sales milestone|free to keep|free game|giveaway|free weekend)\b|анонс|представил|показал|трейлер|дата выхода|релиз|перенес|отмен|закры|увольнен|продаж|миллион|дополнени|ремейк|ремастер|сиквел|раздач|бесплатн", re.I)
+STORE_SOURCES = [
+    ("Epic Games Store — текущие бесплатные игры", "https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions"),
+    ("Steam — специальные предложения", "https://store.steampowered.com/api/featuredcategories/?cc=ru&l=russian"),
+]
+STEAM_BIG_DISCOUNT = max(70, min(95, int(os.getenv("STEAM_BIG_DISCOUNT", "80"))))
 
 def db():
     Path(DB).parent.mkdir(parents=True, exist_ok=True)
@@ -183,10 +191,25 @@ async def page_image(session, link):
 
 def score_news(channel, title, summary):
     text = (title + " " + summary).lower()
-    # Gaming feeds are already topic-specific: publish all gaming coverage,
-    # regardless of article format or editorial importance.
     if channel == "gaming":
-        return 50
+        if GAME_EXCLUDE.search(text):
+            return 0
+        has_studio = bool(GAME_STUDIOS.search(text))
+        has_franchise = bool(GAME_FRANCHISES.search(text))
+        has_major_event = bool(GAME_MAJOR_EVENT.search(text))
+        if not GAME_INCLUDE.search(text) or not has_major_event:
+            return 0
+        score = 34
+        if has_studio: score += 30
+        if has_franchise: score += 32
+        if re.search(r"\b(announc\w*|reveal\w*|world premiere|showcase|new game|sequel|remake|remaster|release date|launch\w*)\b|анонс|представил|дата выхода|релиз|ремейк|ремастер|сиквел", text, re.I):
+            score += 18
+        if re.search(r"\b(shut down|shutdown|acquisition|layoffs?|delayed|cancell?ed)\b|закры|увольнен|перенес|отмен", text, re.I):
+            score += 12
+        if re.search(r"rumou?r|reportedly|allegedly|leak\b|unconfirmed|слух|утечк|неподтвержден", text, re.I):
+            score -= 20
+        if len(title) < 18: score -= 8
+        return max(0, min(100, score))
     if channel == "anime":
         if ANIME_EXCLUDE.search(text) or not ANIME_INCLUDE.search(text) or not ANIME_STRONG.search(title + " " + summary):
             return 0
@@ -238,14 +261,20 @@ def slug_tag(value):
     if value[0].isdigit(): value = "N" + value
     return "#" + value[:32]
 
-def extract_tags(channel, original_title, translated_title):
+def extract_tags(channel, original_title, translated_title, special_type=""):
     title = original_title or translated_title
     tags = ["#Аниме" if channel == "anime" else "#Игры", "#Новости"]
+    if special_type == "giveaway":
+        tags.extend(["#Раздача", "#БесплатнаяИгра"])
+    elif special_type == "discount":
+        tags.append("#БольшаяСкидка")
     if channel == "anime":
         tags.append(classify_anime(original_title, "")[1])
     else:
         text = (original_title + " " + translated_title).lower()
-        if re.search(r"trailer|teaser|gameplay reveal", text): tags.append("#Трейлер")
+        if special_type:
+            pass
+        elif re.search(r"trailer|teaser|gameplay reveal", text): tags.append("#Трейлер")
         elif re.search(r"release date|launch|out now|available now", text): tags.append("#Релиз")
         elif re.search(r"major update|expansion|dlc", text): tags.append("#Обновление")
         elif re.search(r"tournament|championship|esports", text): tags.append("#Киберспорт")
@@ -546,15 +575,126 @@ async def steam_game_info(session, original_title, original_summary):
         log.warning("Steam lookup failed for %r", query, exc_info=True)
         return ""
 
-def format_caption(channel, source, title, summary, original_title, link, anime_extra="", trailer_link=""):
-    category = classify_anime(original_title, summary)[0] if channel == "anime" else "🎮 ИГРОВЫЕ НОВОСТИ"
-    tags = extract_tags(channel, original_title, title)
+def format_caption(channel, source, title, summary, original_title, link, anime_extra="", trailer_link="", special_type=""):
+    if special_type == "giveaway":
+        category = "🎁 РАЗДАЧА ИГРЫ"
+    elif special_type == "discount":
+        category = "💸 БОЛЬШАЯ СКИДКА"
+    else:
+        category = classify_anime(original_title, summary)[0] if channel == "anime" else "🎮 ИГРОВЫЕ НОВОСТИ"
+    tags = extract_tags(channel, original_title, title, special_type=special_type)
     extra = f"\n\n{anime_extra}" if anime_extra else ""
     summary_limit = 1200 if channel == "anime" and "Популярность в русскоязычном сообществе:</b> очень высокая" in anime_extra else 430
     trailer = f'\n\n🎬 <a href="{html.escape(trailer_link, quote=True)}">Смотреть трейлер</a>' if trailer_link else ""
     return (f"<b>{category}</b>\n\n<b>{html.escape(title[:180])}</b>\n\n"
             f"{html.escape((summary or 'Подробности — в оригинальном материале.')[:summary_limit])}{extra}{trailer}\n\n"
             f"{tags}\n<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Подробнее</a>")
+
+def epic_product_url(game):
+    slug = game.get("productSlug") or game.get("urlSlug")
+    if not slug:
+        mappings = game.get("offerMappings") or []
+        if mappings:
+            slug = mappings[0].get("pageSlug")
+    return "https://store.epicgames.com/ru/p/" + str(slug).strip("/") if slug else ""
+
+def epic_active_free_offer(game, now):
+    promotions = game.get("promotions") or {}
+    for group in promotions.get("promotionalOffers") or []:
+        for offer in group.get("promotionalOffers") or []:
+            try:
+                start = datetime.fromisoformat(offer.get("startDate", "").replace("Z", "+00:00"))
+                end = datetime.fromisoformat(offer.get("endDate", "").replace("Z", "+00:00"))
+                discount = int((offer.get("discountSetting") or {}).get("discountPercentage") or 0)
+                if start <= now <= end and discount >= 100:
+                    return end
+            except (TypeError, ValueError):
+                continue
+    return None
+
+async def enqueue_store_item(session, conn, source, title, summary, link, photo, special_type, score):
+    key = clean(link)
+    if not key or conn.execute("SELECT 1 FROM seen WHERE url=?", (key,)).fetchone():
+        return False
+    if conn.execute("SELECT 1 FROM queue WHERE url=?", (key,)).fetchone():
+        return False
+    translated_title = await translate_ru(session, title) if title and not is_russian(title) else plain(title)
+    translated_summary = await translate_ru(session, summary) if summary and not is_russian(summary) else plain(summary)
+    caption = format_caption("gaming", source, translated_title, translated_summary, title, link,
+                             special_type=special_type)
+    tags = extract_tags("gaming", title, translated_title, special_type=special_type)
+    conn.execute("""INSERT OR IGNORE INTO queue
+        (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status)
+        VALUES (?,?,?,?,?,?,?,?,?,?, 'pending')""",
+        (key, "gaming", caption, photo, score, translated_title, tags, source,
+         datetime.now(timezone.utc).isoformat(), datetime.now(timezone.utc).isoformat()))
+    return conn.execute("SELECT changes()").fetchone()[0] > 0
+
+async def collect_store_promotions(session):
+    conn = db()
+    added = 0
+    now = datetime.now(timezone.utc)
+    try:
+        # Epic Games Store: queue only active 100% promotional offers.
+        try:
+            async with session.get(STORE_SOURCES[0][1],
+                params={"locale": "ru-RU", "country": "RU", "allowCountries": "RU"},
+                headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
+                response.raise_for_status()
+                payload = await response.json(content_type=None)
+            catalog = (((payload.get("data") or {}).get("Catalog") or {}).get("searchStore") or {})
+            for game in catalog.get("elements") or []:
+                end = epic_active_free_offer(game, now)
+                link = epic_product_url(game)
+                title = plain(game.get("title") or game.get("description") or "")
+                if not end or not link or not title:
+                    continue
+                end_text = end.astimezone(timezone.utc).strftime("%d.%m.%Y %H:%M UTC")
+                summary = "Раздача в Epic Games Store. Забрать игру можно до " + end_text + "."
+                images = game.get("keyImages") or []
+                photo = next((x.get("url") for x in images if x.get("url") and x.get("type") in
+                              ("OfferImageWide", "DieselStoreFrontWide", "Thumbnail")), None)
+                if await enqueue_store_item(session, conn, "Epic Games Store", title, summary,
+                                            link, photo, "giveaway", 175):
+                    added += 1
+        except Exception:
+            log.exception("Epic Games Store promotions fetch failed")
+
+        # Steam: only free-to-keep offers and deep discounts; permanent free-to-play
+        # titles are excluded by requiring a non-zero original price.
+        try:
+            async with session.get(STORE_SOURCES[1][1], headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
+                response.raise_for_status()
+                payload = await response.json(content_type=None)
+            items = (payload.get("specials") or {}).get("items") or []
+            for game in items:
+                app_id = int(game.get("id") or 0)
+                title = plain(game.get("name") or "")
+                discount = int(game.get("discount_percent") or 0)
+                original = int(game.get("original_price") or 0)
+                final = int(game.get("final_price") or 0)
+                if not app_id or not title or original <= 0:
+                    continue
+                if discount >= 100 and final == 0:
+                    kind, score = "giveaway", 175
+                    summary = "Игра временно доступна бесплатно в Steam. Заберите её, пока действует предложение."
+                elif discount >= STEAM_BIG_DISCOUNT:
+                    kind, score = "discount", 135 + min(15, discount - STEAM_BIG_DISCOUNT)
+                    summary = f"Скидка {discount}% в Steam: {original / 100:.2f} ₽ → {final / 100:.2f} ₽."
+                else:
+                    continue
+                link = f"https://store.steampowered.com/app/{app_id}/"
+                photo = game.get("header_image") or game.get("large_capsule_image")
+                if await enqueue_store_item(session, conn, "Steam", title, summary,
+                                            link, photo, kind, score):
+                    added += 1
+        except Exception:
+            log.exception("Steam specials fetch failed")
+        conn.commit()
+        if added:
+            log.info("Collected %d Steam/Epic promotions for GameMuds", added)
+    finally:
+        conn.close()
 
 async def collect_channel(session, key):
     conn = db()
@@ -617,8 +757,12 @@ async def collect_worker(session):
     while True:
         for key in ("anime", "gaming"):
             if not PAUSED[key]:
-                try: await collect_channel(session, key)
-                except Exception: log.exception("Collection failed for %s", key)
+                try:
+                    await collect_channel(session, key)
+                    if key == "gaming":
+                        await collect_store_promotions(session)
+                except Exception:
+                    log.exception("Collection failed for %s", key)
         await asyncio.sleep(POLL_INTERVAL * 60)
 
 def pending_count(conn, channel):
@@ -702,7 +846,7 @@ async def show_id(message):
 
 async def sources(message):
     if not admin(message): return
-    lines = ["AniMuds:"] + [f"• {n}: {u}" for n,u in FEEDS["anime"]] + ["", "GameMuds:"] + [f"• {n}: {u}" for n,u in FEEDS["gaming"]]
+    lines = ["AniMuds:"] + [f"• {n}: {u}" for n,u in FEEDS["anime"]] + ["", "GameMuds — RSS:"] + [f"• {n}: {u}" for n,u in FEEDS["gaming"]] + ["", "GameMuds — раздачи и скидки:"] + [f"• {n}: {u}" for n,u in STORE_SOURCES] + [f"• Порог большой скидки Steam: {STEAM_BIG_DISCOUNT}%"]
     await message.answer("\n".join(lines), disable_web_page_preview=True)
 
 async def status(message):
