@@ -95,7 +95,7 @@ async def main():
  if not TOKEN:
   log.warning('BOT_TOKEN missing; health-only mode'); await asyncio.Event().wait(); return
  bot=Bot(TOKEN,default=DefaultBotProperties(parse_mode=ParseMode.HTML)); dp=Dispatcher()
- dp.message.register(start,Command('start')); dp.message.register(show_id,Command('id')); dp.message.register(status,Command('status')); dp.message.register(pause,Command('pause')); dp.message.register(resume,Command('resume')); dp.message.register(sources,Command('sources'))
+ dp.message.register(start,Command('start')); dp.message.register(show_id,Command('id')); dp.message.register(status,Command('status')); dp.message.register(pause,Command('pause')); dp.message.register(resume,Command('resume')); dp.message.register(sources,Command('sources')); dp.message.register(sources,Command('sources'))
  task=asyncio.create_task(worker(bot))
  try: await dp.start_polling(bot)
  finally: task.cancel(); await bot.session.close(); await runner.cleanup()
