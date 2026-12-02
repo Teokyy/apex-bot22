@@ -138,7 +138,7 @@ async def mymemory_translate(session, text):
             data = await response.json(content_type=None)
         result = data.get("responseData", {}).get("translatedText", "")
         result = html.unescape(result).strip()
-            if not result or int(data.get("responseStatus", 0)) != 200:
+        if not result or int(data.get("responseStatus", 0)) != 200:
             raise ValueError("MyMemory translation failed")
         translated.append(result)
     return " ".join(translated)
