@@ -7,6 +7,7 @@ import re
 import sqlite3
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit, urlunsplit, urljoin
 
 import aiohttp
@@ -38,6 +39,23 @@ SHIKIMORI_CACHE = {}
 STEAM_CACHE = {}
 STEAM_RECOMMEND_PERCENT = max(0, min(100, int(os.getenv("STEAM_RECOMMEND_PERCENT", "85"))))
 STEAM_POPULARITY_REVIEW_THRESHOLD = max(1, int(os.getenv("STEAM_POPULARITY_REVIEW_THRESHOLD", "5000")))
+EDITORIAL_TZ = ZoneInfo(os.getenv("TIMEZONE", "Europe/Moscow"))
+GENRE_DIGEST_HOUR = max(0, min(23, int(os.getenv("GENRE_DIGEST_HOUR", "12"))))
+GENRE_DIGEST_MINUTE = max(0, min(59, int(os.getenv("GENRE_DIGEST_MINUTE", "0"))))
+GENRE_DIGEST_MIN_SCORE = float(os.getenv("GENRE_DIGEST_MIN_SCORE", "8.0"))
+GENRE_ROTATION_DAYS = 3
+GENRE_ROTATION = [
+    ("Ужасы", "Horror", "#АнимеХоррор"),
+    ("Романтика", "Romance", "#АнимеРомантика"),
+    ("Фэнтези", "Fantasy", "#АнимеФэнтези"),
+    ("Детектив", "Mystery", "#АнимеДетектив"),
+    ("Научная фантастика", "Sci-Fi", "#АнимеФантастика"),
+    ("Психология", "Psychological", "#АнимеПсихология"),
+    ("Приключения", "Adventure", "#АнимеПриключения"),
+    ("Комедия", "Comedy", "#АнимеКомедия"),
+    ("Драма", "Drama", "#АнимеДрама"),
+    ("Триллер", "Thriller", "#АнимеТриллер"),
+]
 
 FEEDS = {
     "anime": [
@@ -758,6 +776,125 @@ async def collect_channel(session, key):
     finally:
         conn.close()
 
+async def shikimori_genre_ids(session):
+    cached = SHIKIMORI_CACHE.get("_genre_ids")
+    if cached:
+        return cached
+    async with session.get("https://shikimori.one/api/genres", params={"kind": "Anime"},
+                           headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
+        response.raise_for_status()
+        payload = await response.json(content_type=None)
+    mapping = {plain(x.get("name")).casefold(): int(x.get("id") or 0)
+               for x in payload if isinstance(x, dict) and x.get("id")}
+    SHIKIMORI_CACHE["_genre_ids"] = mapping
+    return mapping
+
+def anime_poster_url(item):
+    path = (item.get("image") or {}).get("original") or (item.get("image") or {}).get("preview") or ""
+    if path.startswith("//"): return "https:" + path
+    if path.startswith("/"): return "https://shikimori.one" + path
+    return path if path.startswith("https://") else ""
+
+async def genre_anime_candidates(session, genre_id, order):
+    async with session.get("https://shikimori.one/api/animes",
+        params={"genre": str(genre_id), "kind": "tv,movie,ova,ona,special",
+                "order": order, "limit": 50, "score": "7"},
+        headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
+        response.raise_for_status()
+        data = await response.json(content_type=None)
+    return data if isinstance(data, list) else []
+
+async def build_genre_digest(session, local_date):
+    index = (local_date.date().toordinal() // GENRE_ROTATION_DAYS) % len(GENRE_ROTATION)
+    genre_ru, genre_en, genre_tag = GENRE_ROTATION[index]
+    try:
+        genre_id = (await shikimori_genre_ids(session)).get(genre_en.casefold())
+        if not genre_id:
+            raise ValueError("Shikimori genre not found: " + genre_en)
+        popular_raw, ranked_raw = await asyncio.gather(
+            genre_anime_candidates(session, genre_id, "popularity"),
+            genre_anime_candidates(session, genre_id, "ranked"))
+        merged = {}
+        for item in popular_raw + ranked_raw:
+            try:
+                aid, score = int(item.get("id") or 0), float(item.get("score") or 0)
+            except (TypeError, ValueError):
+                continue
+            if aid and score >= 7:
+                merged[aid] = item
+        items = list(merged.values())
+        popular_pool = sorted(
+            (x for x in items if 0 < int(x.get("popularity") or 0) <= 5000),
+            key=lambda x: int(x.get("popularity") or 999999))
+        popular_ids = {int(x.get("id") or 0) for x in popular_pool[:5]}
+        hidden_pool = sorted(
+            (x for x in items if int(x.get("popularity") or 0) > 500
+             and int(x.get("id") or 0) not in popular_ids
+             and float(x.get("score") or 0) >= GENRE_DIGEST_MIN_SCORE),
+            key=lambda x: (-float(x.get("score") or 0), -int(x.get("popularity") or 0)))
+        day_offset = local_date.date().toordinal() % 3
+        def rotated(pool):
+            if not pool: return []
+            start = (day_offset * 5) % len(pool)
+            return (pool + pool)[start:start + min(5, len(pool))]
+        popular, hidden = rotated(popular_pool), rotated(hidden_pool)
+        if not popular and not hidden: return None
+        lines = [f"🎯 <b>АНИМЕ-ПОДБОРКА: {html.escape(genre_ru.upper())}</b>",
+                 f"<i>Жанр дня · {local_date.strftime('%d.%m.%Y')}</i>", "",
+                 "🔥 <b>5 популярных тайтлов</b>"]
+        for n, item in enumerate(popular, 1):
+            name = html.escape(plain(item.get("russian") or item.get("name") or "Без названия"))
+            score, rank = float(item.get("score") or 0), int(item.get("popularity") or 0)
+            lines.append(f"{n}. <b>{name}</b> — ⭐ {score:.2f}/10" + (f" · №{rank} по популярности" if rank else ""))
+        lines += ["", "💎 <b>5 менее популярных, но высокооценённых</b>",
+                  f"<i>Оценка Shikimori от {GENRE_DIGEST_MIN_SCORE:.1f}/10</i>"]
+        for n, item in enumerate(hidden, 1):
+            name = html.escape(plain(item.get("russian") or item.get("name") or "Без названия"))
+            score, rank = float(item.get("score") or 0), int(item.get("popularity") or 0)
+            lines.append(f"{n}. <b>{name}</b> — ⭐ {score:.2f}/10" + (f" · №{rank} по популярности" if rank else ""))
+        lines += ["", "#Аниме #Подборка #Жанр", genre_tag,
+                  "<i>Оценки и популярность — данные Shikimori, ориентир сообщества.</i>",
+                  '<a href="https://shikimori.one">Источник данных: Shikimori</a>']
+        caption = "\n".join(lines)
+        photo = next((anime_poster_url(x) for x in popular + hidden if anime_poster_url(x)), None)
+        return caption, photo, f"genre-digest:{local_date.date().isoformat()}"
+    except Exception:
+        log.exception("Could not build daily genre digest for %s", genre_ru)
+        return None
+
+async def genre_digest_worker(bot, session):
+    while True:
+        try:
+            now = datetime.now(EDITORIAL_TZ)
+            scheduled = now.replace(hour=GENRE_DIGEST_HOUR, minute=GENRE_DIGEST_MINUTE, second=0, microsecond=0)
+            if now >= scheduled and not PAUSED["anime"]:
+                conn = db()
+                try:
+                    date_key = now.date().isoformat()
+                    last_date = setting(conn, "last_genre_digest_date", "")
+                finally:
+                    conn.close()
+                if last_date != date_key:
+                    result = await build_genre_digest(session, now)
+                    if result:
+                        caption, photo, digest_key = result
+                        if photo and len(caption) <= 1024:
+                            await bot.send_photo(CHANNELS["anime"], photo=photo, caption=caption)
+                        else:
+                            await bot.send_message(CHANNELS["anime"], caption, disable_web_page_preview=False)
+                        conn = db()
+                        try:
+                            set_setting(conn, "last_genre_digest_date", date_key)
+                        finally:
+                            conn.close()
+                        log.info("Published daily anime genre digest: %s", digest_key)
+            await asyncio.sleep(45)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Genre digest worker failed")
+            await asyncio.sleep(60)
+
 async def collect_worker(session):
     while True:
         for key in ("anime", "gaming"):
@@ -861,7 +998,8 @@ async def status(message):
         await message.answer(
             f"AniMuds: {'пауза' if PAUSED['anime'] else 'активен'} · очередь {pending_count(conn,'anime')} · сегодня без лимита\n"
             f"GameMuds: {'пауза' if PAUSED['gaming'] else 'активен'} · очередь {pending_count(conn,'gaming')} · сегодня без лимита\n"
-            f"Сбор: раз в {POLL_INTERVAL} мин. · Публикация: раз в {POST_INTERVAL} мин. · Перевод: {'включён' if TRANSLATE else 'выключен'}"
+            f"Сбор: раз в {POLL_INTERVAL} мин. · Публикация: раз в {POST_INTERVAL} мин. · Перевод: {'включён' if TRANSLATE else 'выключен'}\n"
+            f"Аниме-подборка: ежедневно в {GENRE_DIGEST_HOUR:02d}:{GENRE_DIGEST_MINUTE:02d} МСК · жанр меняется раз в {GENRE_ROTATION_DAYS} дня"
         )
     finally: conn.close()
 
@@ -950,11 +1088,13 @@ async def main():
     async with aiohttp.ClientSession() as session:
         collectors = asyncio.create_task(collect_worker(session))
         publisher = asyncio.create_task(publisher_worker(bot))
+        genre_digest = asyncio.create_task(genre_digest_worker(bot, session))
         try:
             await dispatcher.start_polling(bot)
         finally:
             collectors.cancel()
             publisher.cancel()
+            genre_digest.cancel()
             await bot.session.close()
             await runner.cleanup()
 
