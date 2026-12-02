@@ -828,7 +828,7 @@ async def build_genre_digest(session, local_date):
             key=lambda x: int(x.get("popularity") or 999999))
         popular_ids = {int(x.get("id") or 0) for x in popular_pool[:5]}
         hidden_pool = sorted(
-            (x for x in items if int(x.get("popularity") or 0) > 500
+            (x for x in items if int(x.get("popularity") or 0) > 5000
              and int(x.get("id") or 0) not in popular_ids
              and float(x.get("score") or 0) >= GENRE_DIGEST_MIN_SCORE),
             key=lambda x: (-float(x.get("score") or 0), -int(x.get("popularity") or 0)))
