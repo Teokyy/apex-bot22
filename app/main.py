@@ -89,9 +89,9 @@ async def page_image(session,link):
   async with session.get(link,timeout=HTTP_TIMEOUT,headers={'User-Agent':'Mozilla/5.0 (compatible; NewsMuds/1.0)'},allow_redirects=True) as response:
    if response.status >= 400: return None
    page=await response.text(errors='ignore')
-  for pattern in (r'<meta[^>]+property=[\\"\\']og:image[\\"\\'][^>]+content=[\\"\\']([^\\"\\']+)',
-                  r'<meta[^>]+content=[\\"\\']([^\\"\\']+)[\\"\\'][^>]+property=[\\"\\']og:image[\\"\\']',
-                  r'<meta[^>]+name=[\\"\\']twitter:image[\\"\\'][^>]+content=[\\"\\']([^\\"\\']+)'):
+  for pattern in (r"""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)""",
+                  r"""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']""",
+                  r"""<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)"""):
    match=re.search(pattern,page,re.I)
    if match:
     candidate=urljoin(link,html.unescape(match.group(1)))
