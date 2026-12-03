@@ -859,14 +859,9 @@ def format_caption(channel, source, title, summary, original_title, link, anime_
     extra = f"\n\n{anime_extra}" if anime_extra else ""
     trailer = f'\n\n🎬 <a href="{html.escape(trailer_link, quote=True)}">Смотреть трейлер</a>' if trailer_link else ""
     readable_summary = editorial_summary(summary, channel)
-    community = (
-        '\n\n━━━━━━━━━━━━━━\n💬 <b>Наше сообщество</b>\n'
-        '<a href="https://discord.gg/7jmdjDprM">Присоединяйся к нам в Discord</a>'
-    )
     return (f"<b>{category}</b>\n\n<b>{html.escape(title[:180])}</b>\n\n"
             f"{readable_summary}{extra}{trailer}\n\n"
-            f"{tags}\n<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Читать первоисточник</a>"
-            f"{community}")
+            f"{tags}\n<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Читать первоисточник</a>")
 
 def epic_product_url(game):
     slug = game.get("productSlug") or game.get("urlSlug")
