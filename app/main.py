@@ -947,12 +947,20 @@ async def collect_channel(session, key):
                 title = await translate_ru(session, original_title)
                 # RSS descriptions are often only one-line teasers. Fetch the linked article
                 # before drafting so the post contains the actual reporting and context.
-                article_body = ""
-                if len(plain(original_summary)) < 1100:
-                    article_body = await fetch_article_text(session, link, original_title)
-                source_text = article_body if len(article_body) > len(plain(original_summary)) else original_summary
-                if len(plain(source_text)) < 220:
-                    log.info("Skip thin article teaser (%s): %s", key, link)
+                # Never trust a long RSS description blindly: some publishers inject newsletters,
+                # shopping widgets or unrelated promotional copy into the description field.
+                rss_paragraphs = [
+                    part.strip() for part in re.split(r"[\r\n]+|(?<=[.!?])\s{2,}", plain(original_summary))
+                    if len(part.strip()) >= 45 and not PROMO_TEXT.search(part)
+                    and not re.search(r"cookie preferences|privacy policy|terms of use|all rights reserved", part, re.I)
+                ]
+                rss_text = "\n\n".join(rss_paragraphs)
+                if not article_text_matches_title(original_title, rss_text):
+                    rss_text = ""
+                article_body = await fetch_article_text(session, link, original_title)
+                source_text = article_body if len(article_body) > len(rss_text) else rss_text
+                if len(plain(source_text)) < 220 or not article_text_matches_title(original_title, source_text):
+                    log.info("Skip article without substantial title-relevant content (%s): %s", key, link)
                     continue
                 summary = await translate_ru(session, source_text[:5200 if key == "anime" else 5200]) if source_text else ""
                 anime_extra = await shikimori_recommendation(session, original_title, original_summary) if key == "anime" else ""
@@ -1606,12 +1614,15 @@ async def _rubric_rss_item(session, pattern, channel_key="anime"):
         return None
     _, source, entry, title, summary, link = candidates[0]
     # The RSS teaser is not the article: retrieve the source page before drafting.
-    if len(plain(summary)) < 1100:
-        body = await fetch_article_text(session, link, title)
-        if len(body) > len(plain(summary)):
-            summary = body
-    if len(plain(summary)) < 220:
+    rss_text = "" if PROMO_TEXT.search(plain(summary)) else plain(summary)
+    if not article_text_matches_title(title, rss_text):
+        rss_text = ""
+    body = await fetch_article_text(session, link, title)
+    if len(body) > len(rss_text):
+        rss_text = body
+    if len(rss_text) < 220 or not article_text_matches_title(title, rss_text):
         return None
+    summary = rss_text
     translated_title = await translate_ru(session, title)
     translated_summary = await translate_ru(session, summary[:3500]) if summary else ""
     return source, entry, translated_title, translated_summary, link
