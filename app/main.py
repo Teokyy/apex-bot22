@@ -484,7 +484,7 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
                 session, article_title, channel, article_body,
                 source_url=article_source, photo_url=photo or ""
             )
-            link = f'\\n\\n📖 <a href="{html.escape(article_url, quote=True)}">Читать полный материал</a>'
+            link = f'\n\n📖 <a href="{html.escape(article_url, quote=True)}">Читать полный материал</a>'
             caption = caption.replace(DISCORD_FOOTER, link + DISCORD_FOOTER) if DISCORD_FOOTER in caption else caption + link
         except Exception:
             log.exception("Telegraph article creation failed; keeping Telegram full-text fallback")
