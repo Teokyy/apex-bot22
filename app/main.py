@@ -811,6 +811,43 @@ async def steam_game_info(session, original_title, original_summary):
         log.warning("Steam lookup failed for %r", query, exc_info=True)
         return ""
 
+def editorial_summary(summary, channel):
+    """Turn translated source text into a short, scannable mobile-first brief."""
+    value = plain(summary)
+    value = re.sub(r"[ \t]+", " ", value)
+    value = re.sub(r"\n{3,}", "\n\n", value).strip()
+    if not value:
+        return "Подробности — в оригинальном материале."
+
+    # Translation providers often flatten source paragraphs. Rebuild readable
+    # paragraph breaks from sentence boundaries, without adding unsupported facts.
+    sentences = re.split(r"(?<=[.!?…])\s+(?=[А-ЯA-Z0-9«\"'])", value)
+    sentences = [sentence.strip() for sentence in sentences if sentence.strip()]
+    if not sentences:
+        sentences = [value]
+    # News posts are briefs, not mirrored articles.
+    selected = []
+    total = 0
+    limit = 1050 if channel == "gaming" else 1250
+    for sentence in sentences:
+        if selected and total + len(sentence) > limit:
+            break
+        selected.append(sentence)
+        total += len(sentence) + 1
+        if len(selected) >= 7:
+            break
+    if not selected:
+        selected = [value[:limit].rsplit(" ", 1)[0]]
+    intro = " ".join(selected[:2])
+    details = selected[2:]
+    if not details:
+        return html.escape(intro)
+    paragraphs = [f"<b>Коротко</b>\n{html.escape(intro)}"]
+    # Split the rest into small 1–2 sentence paragraphs for phone screens.
+    for index in range(0, len(details), 2):
+        paragraphs.append(html.escape(" ".join(details[index:index + 2])))
+    return "\n\n".join(paragraphs)
+
 def format_caption(channel, source, title, summary, original_title, link, anime_extra="", trailer_link="", special_type=""):
     if special_type == "giveaway":
         category = "🎁 РАЗДАЧА ИГРЫ"
@@ -820,11 +857,16 @@ def format_caption(channel, source, title, summary, original_title, link, anime_
         category = classify_anime(original_title, summary)[0] if channel == "anime" else "🎮 ИГРОВЫЕ НОВОСТИ"
     tags = extract_tags(channel, original_title, title, special_type=special_type)
     extra = f"\n\n{anime_extra}" if anime_extra else ""
-    summary_limit = 2600
     trailer = f'\n\n🎬 <a href="{html.escape(trailer_link, quote=True)}">Смотреть трейлер</a>' if trailer_link else ""
+    readable_summary = editorial_summary(summary, channel)
+    community = (
+        '\n\n━━━━━━━━━━━━━━\n💬 <b>Наше сообщество</b>\n'
+        '<a href="https://discord.gg/7jmdjDprM">Присоединяйся к нам в Discord</a>'
+    )
     return (f"<b>{category}</b>\n\n<b>{html.escape(title[:180])}</b>\n\n"
-            f"{html.escape((summary or 'Подробности — в оригинальном материале.')[:summary_limit])}{extra}{trailer}\n\n"
-            f"{tags}\n<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Подробнее</a>")
+            f"{readable_summary}{extra}{trailer}\n\n"
+            f"{tags}\n<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Читать первоисточник</a>"
+            f"{community}")
 
 def epic_product_url(game):
     slug = game.get("productSlug") or game.get("urlSlug")
