@@ -9,6 +9,7 @@ from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit, urlunsplit, urljoin
+from html.parser import HTMLParser
 
 import aiohttp
 import feedparser
@@ -214,6 +215,64 @@ def image_url(entry):
         if candidate.startswith("//"): candidate = "https:" + candidate
         if candidate.startswith(("https://", "http://")): return candidate
     return None
+
+class ArticleTextParser(HTMLParser):
+    """Extract readable article paragraphs while ignoring navigation and boilerplate."""
+    SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "header", "aside", "form"}
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.skip_depth = 0
+        self.article_depth = 0
+        self.parts = []
+        self.current = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = (attrs.get("class", "") + " " + attrs.get("id", "")).lower()
+        if tag in self.SKIP_TAGS or re.search(r"cookie|consent|newsletter|subscribe|advert|social|related|breadcrumb|menu", classes):
+            self.skip_depth += 1
+            return
+        if tag in ("article", "main"):
+            self.article_depth += 1
+        if not self.skip_depth and tag in ("p", "h1", "h2", "h3", "li", "blockquote"):
+            self.current = []
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP_TAGS:
+            self.skip_depth = max(0, self.skip_depth - 1)
+            return
+        if tag in ("article", "main"):
+            self.article_depth = max(0, self.article_depth - 1)
+        if not self.skip_depth and tag in ("p", "h1", "h2", "h3", "li", "blockquote"):
+            value = re.sub(r"\\s+", " ", " ".join(self.current)).strip()
+            if len(value) >= 45:
+                self.parts.append(value)
+            self.current = []
+
+    def handle_data(self, data):
+        if not self.skip_depth and data.strip():
+            self.current.append(data.strip())
+
+
+async def fetch_article_text(session, link):
+    """Read the actual article body; return empty when the page is blocked or only boilerplate."""
+    try:
+        async with session.get(link, headers=HEADERS, timeout=HTTP_TIMEOUT, allow_redirects=True) as response:
+            if response.status >= 400:
+                return ""
+            page = await response.text(errors="ignore")
+        parser = ArticleTextParser()
+        parser.feed(page)
+        paragraphs = parser.parts
+        # Prefer a substantial article/main body; otherwise keep only a few useful long paragraphs.
+        text_value = "\\n\\n".join(paragraphs)
+        if len(text_value) < 450:
+            return ""
+        return text_value[:7000]
+    except Exception:
+        log.debug("Could not extract article body: %s", link, exc_info=True)
+        return ""
+
 
 async def page_image(session, link):
     try:
@@ -655,7 +714,7 @@ def format_caption(channel, source, title, summary, original_title, link, anime_
         category = classify_anime(original_title, summary)[0] if channel == "anime" else "🎮 ИГРОВЫЕ НОВОСТИ"
     tags = extract_tags(channel, original_title, title, special_type=special_type)
     extra = f"\n\n{anime_extra}" if anime_extra else ""
-    summary_limit = 1200 if channel == "anime" and "Популярность в русскоязычном сообществе:</b> очень высокая" in anime_extra else 430
+    summary_limit = 2600
     trailer = f'\n\n🎬 <a href="{html.escape(trailer_link, quote=True)}">Смотреть трейлер</a>' if trailer_link else ""
     return (f"<b>{category}</b>\n\n<b>{html.escape(title[:180])}</b>\n\n"
             f"{html.escape((summary or 'Подробности — в оригинальном материале.')[:summary_limit])}{extra}{trailer}\n\n"
@@ -798,7 +857,16 @@ async def collect_channel(session, key):
         for score, source, entry, link, original_title, original_summary in candidates:
             try:
                 title = await translate_ru(session, original_title)
-                summary = await translate_ru(session, original_summary[:1800 if key == "anime" else 900]) if original_summary else ""
+                # RSS descriptions are often only one-line teasers. Fetch the linked article
+                # before drafting so the post contains the actual reporting and context.
+                article_body = ""
+                if len(plain(original_summary)) < 1100:
+                    article_body = await fetch_article_text(session, link)
+                source_text = article_body if len(article_body) > len(plain(original_summary)) else original_summary
+                if len(plain(source_text)) < 220:
+                    log.info("Skip thin article teaser (%s): %s", key, link)
+                    continue
+                summary = await translate_ru(session, source_text[:5200 if key == "anime" else 5200]) if source_text else ""
                 anime_extra = await shikimori_recommendation(session, original_title, original_summary) if key == "anime" else ""
                 gaming_extra = await steam_game_info(session, original_title, original_summary) if key == "gaming" else ""
                 # Top-500 Shikimori anime receive an emergency-priority score.
@@ -1397,7 +1465,7 @@ async def _rubric_rss_item(session, pattern, channel_key="anime"):
             log.debug("Rubric RSS source failed: %s (%s)", source, exc)
             return []
 
-    batches = await asyncio.gather(*(load_feed(source, url) for source, url in FEEDS["anime"]))
+    batches = await asyncio.gather(*(load_feed(source, url) for source, url in FEEDS[channel_key]))
     candidates = [item for batch in batches for item in batch]
     candidates.sort(key=lambda x: x[0])
     if not candidates:
