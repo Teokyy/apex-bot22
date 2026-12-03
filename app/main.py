@@ -248,7 +248,8 @@ class ArticleTextParser(HTMLParser):
     SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "header", "aside", "form"}
     SKIP_CLASS = re.compile(
         r"cookie|consent|newsletter|subscribe|advert|social|related|breadcrumb|menu|"
-        r"promo|sponsor|sidebar|recommend|popular|signup|sign-up|email|widget|footer|header",
+        r"promo|sponsor|sidebar|recommend|popular|signup|sign-up|email|widget|footer|header|"
+        r"marketing|campaign|contest|giveaway|shop|shopping|deal|offer|mailing|popup|modal",
         re.I,
     )
     VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
@@ -304,7 +305,10 @@ PROMO_TEXT = re.compile(
     r"latest news.*inbox|weekly newsletter|turn off.*any time|you can unsubscribe|"
     r"read more stories|deals on gaming|gaming equipment|shopping deals|"
     r"earn badges|join our club|fast access|подпис.*рассыл|введите.*почт|"
-    r"получайте последние новости|скид.*оборудован|вступите в клуб",
+    r"получайте последние новости|скид.*оборудован|вступите в клуб|"
+    r"demonstrate your website|best deals on gaming|gaming equipment.*important|"
+    r"get the latest news.*email|enter your email address|sign up for our newsletter|"
+    r"введите свой адрес электронной почты|получайте последние новости.*почтовый ящик",
     re.I,
 )
 
@@ -969,6 +973,58 @@ async def collect_store_promotions(session):
     finally:
         conn.close()
 
+
+def story_event_key(channel, title, summary=""):
+    """Coarse event fingerprint: collapse syndication duplicates about the same franchise/event."""
+    text = plain((title or "") + " " + (summary or "")).casefold()
+    if channel == "gaming":
+        franchise = next((m.group(0).casefold() for m in GAME_FRANCHISES.finditer(text)), "")
+        if not franchise:
+            return ""
+        if re.search(r"sales|sold|copies|revenue|best.?selling|продаж|копи|выручк|рекорд продаж", text):
+            event = "sales"
+        elif re.search(r"dmca|copyright|takedown|lawsuit|legal|суд|авторск|удален.*репозитор", text):
+            event = "legal"
+        elif re.search(r"trailer|teaser|gameplay|трейлер|тизер|геймплей", text):
+            event = "trailer"
+        elif re.search(r"release date|launch|release|релиз|дата выхода|запуск", text):
+            event = "release"
+        elif re.search(r"delay|delayed|перенос|отлож", text):
+            event = "delay"
+        elif re.search(r"update|patch|dlc|expansion|обновлен|патч|дополнени", text):
+            event = "update"
+        elif re.search(r"studio|developer|publisher|разработчик|студи|издател", text):
+            event = "studio"
+        elif re.search(r"esports|tournament|championship|киберспорт|турнир|чемпионат", text):
+            event = "esports"
+        else:
+            event = ""
+        return f"{franchise}|{event}" if event else ""
+    tokens = {x for x in re.findall(r"[a-zа-яё0-9]{4,}", text)
+              if x not in {"anime", "manga", "news", "official", "announced", "chapter", "episode"}}
+    return " ".join(sorted(tokens)[:12])
+
+def same_editorial_event(channel, title_a, summary_a, title_b, summary_b=""):
+    a = story_event_key(channel, title_a, summary_a)
+    b = story_event_key(channel, title_b, summary_b)
+    if channel == "gaming":
+        return bool(a and b and a == b and a.endswith(("|sales", "|legal", "|trailer", "|release", "|delay", "|update", "|studio", "|esports")))
+    if not a or not b:
+        return False
+    sa, sb = set(a.split()), set(b.split())
+    return len(sa & sb) >= 5 and len(sa & sb) / max(1, min(len(sa), len(sb))) >= 0.72
+
+def recent_duplicate_exists(conn, channel, title, summary=""):
+    rows = conn.execute(
+        "SELECT title, caption FROM queue WHERE channel=? AND status IN ('pending','posted') "
+        "AND created_at>=? ORDER BY created_at DESC LIMIT 250",
+        (channel, (datetime.now(timezone.utc) - timedelta(days=10)).isoformat())
+    ).fetchall()
+    for old_title, old_caption in rows:
+        if same_editorial_event(channel, title, summary, old_title, old_caption):
+            return True
+    return False
+
 async def collect_channel(session, key):
     conn = db()
     added = 0
@@ -1008,6 +1064,10 @@ async def collect_channel(session, key):
         candidates.sort(key=lambda item: (item[0], getattr(item[2], "published_parsed", None) or (0,)*9), reverse=True)
         for score, source, entry, link, original_title, original_summary in candidates:
             try:
+                if recent_duplicate_exists(conn, key, original_title, original_summary):
+                    log.info("Skip syndicated duplicate event (%s): %s", key, original_title)
+                    conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
+                    continue
                 title = await translate_ru(session, original_title)
                 # RSS descriptions are often only one-line teasers. Fetch the linked article
                 # before drafting so the post contains the actual reporting and context.
@@ -1267,8 +1327,9 @@ async def build_anime_week(session, now, launch_issue=False):
             by_day.setdefault(entry[0].date(), []).append(entry)
         entries = []
         for day_entries in by_day.values():
-            day_entries.sort(key=lambda row: row[2])
-            entries.extend(day_entries)
+            day_entries.sort(key=lambda row: (row[4] * -1, row[2]))
+            # Keep the weekly digest readable on mobile; prioritize popular scheduled titles.
+            entries.extend(day_entries[:8])
         entries.sort(key=lambda row: (row[0], row[1].casefold()))
         weekdays = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
         heading = "🚀 <b>АНИМЕ-НЕДЕЛЯ</b>" if launch_issue else "📅 <b>АНИМЕ-НЕДЕЛЯ</b>"
@@ -1418,6 +1479,12 @@ async def publish_one(bot, session):
                 if row: break
         if not row: return
         item_id, url, key, caption, photo, title = row
+        if recent_duplicate_exists(conn, key, title, caption):
+            conn.execute("UPDATE queue SET status='duplicate' WHERE id=?", (item_id,))
+            conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (url, key, now.isoformat()))
+            conn.commit()
+            log.info("Suppressed duplicate editorial event: %s", title)
+            return
         try:
             await publish_editorial(bot, CHANNELS[key], caption, photo=photo, session=session)
         except Exception:
@@ -1738,6 +1805,22 @@ async def publish_all_rubrics(message):
         report = []
         async with aiohttp.ClientSession() as session:
             jobs = []
+
+            # 0. Fixed-date editorial anniversary calendar. Dates are source-checked and recurring.
+            if now.strftime("%m-%d") == "12-03":
+                rubric = "chainsaw_man_anniversary"
+                if rubric not in done:
+                    years = now.year - 2018
+                    anniversary = (
+                        f"🪚 <b>ГОДОВЩИНА «ЧЕЛОВЕКА-БЕНЗОПИЛЫ»</b>\n\n"
+                        f"3 декабря 2018 года в Weekly Shonen Jump стартовала манга Тацуки Фудзимото. "
+                        f"Сегодня ей исполняется {years} лет.\n\n"
+                        f"За это время история Дэндзи получила аниме-адаптацию и полнометражный фильм "
+                        f"«Человек-бензопила: История Резе».\n\n"
+                        f'<a href="https://www.viz.com/shonenjump/chapters/chainsaw-man">Манга на Shonen Jump</a>\n'
+                        f"#ЧеловекБензопила #Манга #Годовщина"
+                    )
+                    jobs.append((rubric, "anime", anniversary, None))
 
             # 1. Character birthday calendar — only publish when Shikimori returns dated records.
             rubric = "anime_calendar"
