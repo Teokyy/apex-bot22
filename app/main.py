@@ -476,7 +476,7 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
             article_url = await create_telegraph_article(
                 session, article_title, channel, full_text, source_url=source_url, photo_url=photo or ""
             )
-            link = f'\\n\\n📖 <a href="{html.escape(article_url, quote=True)}">Читать полный материал</a>'
+            link = f'\n\n📖 <a href="{html.escape(article_url, quote=True)}">Читать полный материал</a>'
             if DISCORD_INVITE not in caption:
                 caption = caption.replace(DISCORD_FOOTER, "") + link + DISCORD_FOOTER
             else:
@@ -498,7 +498,7 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
         await send_long_text(bot, channel, caption)
 
     article = plain(full_text)
-    if len(article) > 160:
+    if not article_url and len(article) > 160:
         remaining = html.escape(article)
         parts = []
         while remaining:
