@@ -244,7 +244,7 @@ class ArticleTextParser(HTMLParser):
         if tag in ("article", "main"):
             self.article_depth = max(0, self.article_depth - 1)
         if not self.skip_depth and tag in ("p", "h1", "h2", "h3", "li", "blockquote"):
-            value = re.sub(r"\\s+", " ", " ".join(self.current)).strip()
+            value = re.sub(r"\s+", " ", " ".join(self.current)).strip()
             if len(value) >= 45:
                 self.parts.append(value)
             self.current = []
@@ -265,7 +265,7 @@ async def fetch_article_text(session, link):
         parser.feed(page)
         paragraphs = parser.parts
         # Prefer a substantial article/main body; otherwise keep only a few useful long paragraphs.
-        text_value = "\\n\\n".join(paragraphs)
+        text_value = "\n\n".join(paragraphs)
         if len(text_value) < 450:
             return ""
         return text_value[:7000]
