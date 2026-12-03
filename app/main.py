@@ -1647,24 +1647,6 @@ async def publish_all_rubrics(message):
             else:
                 report.append("Бесплатно и выгодно — уже опубликовано сегодня.")
 
-            # Gaming news feed as the general daily digest.
-            rubric = "game_news_digest"
-            if rubric not in done:
-                await collect_channel(session, "gaming")
-                conn = db()
-                try:
-                    row = conn.execute(
-                        "SELECT caption,photo FROM queue WHERE channel='gaming' AND status='pending' "
-                        "ORDER BY score DESC, created_at DESC LIMIT 1").fetchone()
-                finally:
-                    conn.close()
-                if row:
-                    jobs.append((rubric, "gaming", row[0], row[1]))
-                else:
-                    report.append("Игровая лента — пропуск: свежая новость не прошла редакционный фильтр.")
-            else:
-                report.append("Игровая лента — уже опубликовано сегодня.")
-
             try:
                 await status_message.edit_text(f"Источники проверены. Подготовлено публикаций: {len(jobs)}. Начинаю отправку в каналы…")
             except Exception:
