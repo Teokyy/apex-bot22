@@ -816,48 +816,39 @@ async def steam_game_info(session, original_title, original_summary):
         return ""
 
 def editorial_summary(summary, channel):
-    """Format source material as a compact, scannable Telegram editorial card."""
+    """Keep the full available source summary, but lay it out for comfortable reading."""
     value = plain(summary)
-    value = re.sub(r"\s+", " ", value).strip()
+    value = re.sub(r"[ \t]+", " ", value)
+    value = re.sub(r"\n{3,}", "\n\n", value).strip()
     if not value:
-        return "<i>Подробности — в первоисточнике.</i>"
+        return "<i>Краткое описание не предоставлено источником. Полный материал — по ссылке ниже.</i>"
 
-    # Split on sentence endings even when the next sentence begins with a quote,
-    # digit, or lowercase letter after translation.
-    sentences = re.split(r"(?<=[.!?…])\s+", value)
-    sentences = [s.strip(" \t\r\n•·—-") for s in sentences if s.strip(" \t\r\n•·—-")]
-    if not sentences:
-        sentences = [value]
+    # Preserve every sentence from the source summary. Add visual paragraph
+    # breaks only; never cap the number of sentences or characters.
+    paragraphs = []
+    for source_paragraph in re.split(r"\n\s*\n", value):
+        source_paragraph = source_paragraph.strip()
+        if not source_paragraph:
+            continue
+        sentences = re.split(r"(?<=[.!?…])\s+(?=[А-ЯЁA-Z0-9«“])", source_paragraph)
+        current = []
+        current_len = 0
+        for sentence in sentences:
+            sentence = sentence.strip()
+            if not sentence:
+                continue
+            # Aim for 2–3 sentences per paragraph, while preserving long
+            # sentences intact and retaining the original order.
+            if current and (len(current) >= 3 or current_len + len(sentence) > 520):
+                paragraphs.append(" ".join(current))
+                current = []
+                current_len = 0
+            current.append(sentence)
+            current_len += len(sentence) + 1
+        if current:
+            paragraphs.append(" ".join(current))
 
-    # Never mirror a whole article into Telegram. Keep only the key facts
-    # already present in the source and display each as its own short block.
-    limit = 620 if channel == "gaming" else 720
-    max_sentences = 4
-    selected = []
-    used = 0
-    for sentence in sentences:
-        sentence = re.sub(r"\s+", " ", sentence).strip()
-        if len(sentence) > 250:
-            cut = sentence[:247].rsplit(" ", 1)[0].rstrip(" ,;:")
-            sentence = cut + "…"
-        if selected and used + len(sentence) > limit:
-            break
-        selected.append(sentence)
-        used += len(sentence) + 2
-        if len(selected) >= max_sentences:
-            break
-
-    if not selected:
-        selected = [value[:247].rsplit(" ", 1)[0] + "…"]
-
-    if len(selected) == 1:
-        return "<b>🧾 Главное</b>\n" + html.escape(selected[0])
-
-    blocks = ["<b>🧾 Главное</b>", html.escape(selected[0])]
-    if len(selected) > 1:
-        blocks.append("<b>📌 Детали</b>")
-        blocks.extend("• " + html.escape(sentence) for sentence in selected[1:])
-    return "\n\n".join(blocks)
+    return "\n\n".join(html.escape(p) for p in paragraphs)
 
 def format_caption(channel, source, title, summary, original_title, link, anime_extra="", trailer_link="", special_type=""):
     if special_type == "giveaway":
@@ -874,7 +865,7 @@ def format_caption(channel, source, title, summary, original_title, link, anime_
             f"<b>{html.escape(title[:180])}</b>\n\n"
             f"{readable_summary}{extra}{trailer}\n\n"
             f"━━━━━━━━━━━━━━\n{tags}\n"
-            f"<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Первоисточник</a>")
+            f"<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Читать полностью в источнике</a>")
 
 def epic_product_url(game):
     slug = game.get("productSlug") or game.get("urlSlug")
