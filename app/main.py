@@ -376,37 +376,43 @@ def with_discord_footer(text_value):
 
 
 async def send_long_text(bot, channel, text_value):
-    """Send complete editorial text in readable, explicitly numbered Telegram parts."""
-    remaining = with_discord_footer(text_value)
+    """Send one readable text post; Telegram messages are limited to 4096 characters."""
+    text_value = (text_value or "").strip()
+    if len(text_value) <= 4096:
+        await bot.send_message(channel, text_value, disable_web_page_preview=True)
+        return
+    # Keep any unavoidable overflow in meaningful chunks, never create a footer-only part.
+    remaining = text_value
     chunks = []
     while remaining:
-        if len(remaining) <= 3900:
+        if len(remaining) <= 4096:
             chunks.append(remaining)
             break
-        cut = remaining.rfind("\n", 0, 3900)
+        cut = remaining.rfind("\n\n", 0, 3900)
+        if cut < 1200:
+            cut = remaining.rfind("\n", 0, 3900)
         if cut < 1200:
             cut = 3900
-        chunks.append(remaining[:cut])
-        remaining = remaining[cut:].lstrip("\n")
-    total = len(chunks)
+        chunks.append(remaining[:cut].rstrip())
+        remaining = remaining[cut:].lstrip()
     for index, chunk in enumerate(chunks, 1):
-        if total > 1:
-            chunk = f"<b>Часть {index}/{total}</b>\n\n" + chunk
+        if len(chunks) > 1:
+            chunk = f"<b>Продолжение {index}/{len(chunks)}</b>\n\n" + chunk
         await bot.send_message(channel, chunk, disable_web_page_preview=True)
 
+
 async def publish_editorial(bot, channel, caption, photo=None, session=None):
-    """Publish editorial content with a consistent Discord community footer."""
-    caption = with_discord_footer(caption)
-    if not photo and session:
-        # The article page can expose an original Open Graph image even when RSS omits it.
-        photo = None
+    """Publish each story as one Telegram post. Never split a photo and its caption."""
     if photo:
         try:
+            # Telegram photo captions are limited to 1024 characters.
+            # format_caption creates a compact, spoiler-enabled caption within that limit.
             if len(caption) <= 1024:
                 await bot.send_photo(channel, photo=photo, caption=caption)
-            else:
-                await bot.send_photo(channel, photo=photo)
-                await send_long_text(bot, channel, caption)
+                return
+            log.warning("Caption exceeds Telegram photo limit (%d); trimming optional details", len(caption))
+            caption = caption[:980].rsplit(" ", 1)[0] + "…"
+            await bot.send_photo(channel, photo=photo, caption=caption)
             return
         except Exception:
             log.warning("Source image unavailable; publishing text-only", exc_info=True)
@@ -815,40 +821,28 @@ async def steam_game_info(session, original_title, original_summary):
         log.warning("Steam lookup failed for %r", query, exc_info=True)
         return ""
 
-def editorial_summary(summary, channel):
-    """Keep the full available source summary, but lay it out for comfortable reading."""
+def editorial_summary(summary, channel, max_chars=470):
+    """Build a readable teaser plus a native Telegram spoiler, within media-caption limits."""
     value = plain(summary)
-    value = re.sub(r"[ \t]+", " ", value)
-    value = re.sub(r"\n{3,}", "\n\n", value).strip()
     if not value:
-        return "<i>Краткое описание не предоставлено источником. Полный материал — по ссылке ниже.</i>"
+        return "<i>Подробности — в первоисточнике.</i>"
+    sentences = [x.strip() for x in re.split(r"(?<=[.!?…])\s+", value) if x.strip()]
+    if not sentences:
+        sentences = [value]
+    lead_parts = sentences[:2]
+    lead = " ".join(lead_parts)
+    if len(lead) > 260:
+        lead = lead[:257].rsplit(" ", 1)[0] + "…"
+    remaining = " ".join(sentences[2:])
+    if not remaining:
+        remaining = "Подробности и дополнительные материалы доступны в первоисточнике."
+    # Telegram's native spoiler hides the extended context until tapped.
+    hidden_limit = max(120, max_chars - len(lead))
+    if len(remaining) > hidden_limit:
+        remaining = remaining[:hidden_limit - 1].rsplit(" ", 1)[0] + "…"
+    return (f"<b>Коротко</b>\n{html.escape(lead)}\n\n"
+            f"<tg-spoiler>📖 <b>Подробности</b>\n{html.escape(remaining)}</tg-spoiler>")
 
-    # Preserve every sentence from the source summary. Add visual paragraph
-    # breaks only; never cap the number of sentences or characters.
-    paragraphs = []
-    for source_paragraph in re.split(r"\n\s*\n", value):
-        source_paragraph = source_paragraph.strip()
-        if not source_paragraph:
-            continue
-        sentences = re.split(r"(?<=[.!?…])\s+(?=[А-ЯЁA-Z0-9«“])", source_paragraph)
-        current = []
-        current_len = 0
-        for sentence in sentences:
-            sentence = sentence.strip()
-            if not sentence:
-                continue
-            # Aim for 2–3 sentences per paragraph, while preserving long
-            # sentences intact and retaining the original order.
-            if current and (len(current) >= 3 or current_len + len(sentence) > 520):
-                paragraphs.append(" ".join(current))
-                current = []
-                current_len = 0
-            current.append(sentence)
-            current_len += len(sentence) + 1
-        if current:
-            paragraphs.append(" ".join(current))
-
-    return "\n\n".join(html.escape(p) for p in paragraphs)
 
 def format_caption(channel, source, title, summary, original_title, link, anime_extra="", trailer_link="", special_type=""):
     if special_type == "giveaway":
@@ -857,15 +851,33 @@ def format_caption(channel, source, title, summary, original_title, link, anime_
         category = "💸 БОЛЬШАЯ СКИДКА"
     else:
         category = classify_anime(original_title, summary)[0] if channel == "anime" else "🎮 ИГРОВЫЕ НОВОСТИ"
+
     tags = extract_tags(channel, original_title, title, special_type=special_type)
-    extra = f"\n\n{anime_extra}" if anime_extra else ""
-    trailer = f'\n\n🎬 <a href="{html.escape(trailer_link, quote=True)}">Смотреть трейлер</a>' if trailer_link else ""
-    readable_summary = editorial_summary(summary, channel)
-    return (f"<b>{category}</b>\n\n"
-            f"<b>{html.escape(title[:180])}</b>\n\n"
-            f"{readable_summary}{extra}{trailer}\n\n"
-            f"━━━━━━━━━━━━━━\n{tags}\n"
-            f"<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Читать полностью в источнике</a>")
+    title_html = html.escape(title[:150])
+    source_link = f'<a href="{html.escape(link, quote=True)}">Читать полностью ↗</a>'
+    discord = '<a href="https://discord.gg/7jmdjDprM">💬 Discord</a>'
+    trailer = f' · <a href="{html.escape(trailer_link, quote=True)}">Трейлер</a>' if trailer_link else ""
+    # Compose with a hard budget for Telegram photo captions (1024 chars).
+    # Reduce only the hidden excerpt if escaping/long titles push the caption over the limit.
+    detail_budget = 360
+    while detail_budget >= 80:
+        body = editorial_summary(summary, channel, max_chars=detail_budget)
+        caption = (
+            f"<b>{category}</b>\n\n"
+            f"<b>{title_html}</b>\n\n"
+            f"{body}\n\n"
+            f"━━━━━━━━━━━━\n"
+            f"{tags}\n"
+            f"<i>{html.escape(source)}</i> · {source_link}{trailer}\n"
+            f"{discord}"
+        )
+        if len(caption) <= 1024:
+            return caption
+        detail_budget -= 40
+    # Defensive fallback: preserve image attachment and essential navigation.
+    return (f"<b>{category}</b>\n\n<b>{title_html}</b>\n\n"
+            f"{html.escape(plain(summary)[:180])}…\n\n"
+            f"{source_link} · {discord}")
 
 def epic_product_url(game):
     slug = game.get("productSlug") or game.get("urlSlug")
@@ -1004,7 +1016,23 @@ def story_event_key(channel, title, summary=""):
               if x not in {"anime", "manga", "news", "official", "announced", "chapter", "episode"}}
     return " ".join(sorted(tokens)[:12])
 
+def normalized_headline(value):
+    value = plain(value).casefold()
+    value = re.sub(r"\[[^\]]+\]|\([^)]*\)", " ", value)
+    value = re.sub(r"[^a-zа-яё0-9]+", " ", value)
+    stop = {"the", "a", "an", "and", "for", "with", "from", "this", "that", "новый", "новая", "новое", "игра", "игры", "аниме", "новости"}
+    return " ".join(token for token in value.split() if token not in stop)
+
+
 def same_editorial_event(channel, title_a, summary_a, title_b, summary_b=""):
+    # First catch the same headline republished by another RSS provider.
+    na, nb = normalized_headline(title_a), normalized_headline(title_b)
+    if na and nb:
+        ratio = difflib.SequenceMatcher(None, na, nb).ratio()
+        wa, wb = set(na.split()), set(nb.split())
+        overlap = len(wa & wb) / max(1, min(len(wa), len(wb)))
+        if ratio >= 0.78 or (len(wa) >= 4 and overlap >= 0.78):
+            return True
     a = story_event_key(channel, title_a, summary_a)
     b = story_event_key(channel, title_b, summary_b)
     if channel == "gaming":
