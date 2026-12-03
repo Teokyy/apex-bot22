@@ -163,6 +163,69 @@ def setting(conn, key, default):
     row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
     return row[0] if row else str(default)
 
+
+async def telegraph_request(session, method, payload):
+    endpoint = f"https://api.telegra.ph/{method}"
+    async with session.post(endpoint, json=payload, timeout=HTTP_TIMEOUT) as response:
+        data = await response.json(content_type=None)
+        if response.status != 200 or not data.get("ok"):
+            raise RuntimeError(f"Telegraph {method} failed: {data}")
+        return data["result"]
+
+
+async def create_telegraph_article(session, title, channel, full_text, source_url="", photo_url=""):
+    """Create a structured, readable Telegraph article; cache the account token in SQLite."""
+    conn = db()
+    try:
+        token = setting(conn, "telegraph_access_token", "")
+        if not token:
+            account = await telegraph_request(session, "createAccount", {
+                "short_name": "NewsMuds",
+                "author_name": "NewsMuds",
+                "author_url": "https://t.me/animuds" if channel == "anime" else "https://t.me/gamemuds"
+            })
+            token = account["access_token"]
+            set_setting(conn, "telegraph_access_token", token)
+            conn.commit()
+    finally:
+        conn.close()
+
+    nodes = []
+    if photo_url and photo_url.startswith("https://"):
+        nodes.append({"tag": "figure", "children": [
+            {"tag": "img", "attrs": {"src": photo_url}}
+        ]})
+    nodes.append({"tag": "p", "attrs": {"class": "caption"}, "children": [
+        {"tag": "strong", "children": ["Редакция NewsMuds · " + ("AniMuds" if channel == "anime" else "GameMuds")]}
+    ]})
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", plain(full_text)) if p.strip()]
+    if not paragraphs:
+        paragraphs = [plain(full_text)]
+    for index, paragraph in enumerate(paragraphs):
+        if len(paragraph) < 90 and index > 0:
+            nodes.append({"tag": "h3", "children": [paragraph[:120]]})
+        else:
+            # Telegraph nodes support paragraph formatting; preserve sentence-level readability.
+            nodes.append({"tag": "p", "children": [paragraph[:4000]]})
+    if source_url and source_url.startswith("http"):
+        nodes.append({"tag": "p", "children": [
+            {"tag": "strong", "children": ["Первоисточник: "]},
+            {"tag": "a", "attrs": {"href": source_url}, "children": ["открыть оригинальную публикацию"]}
+        ]})
+    nodes.append({"tag": "hr"})
+    nodes.append({"tag": "p", "children": [
+        {"tag": "a", "attrs": {"href": "https://discord.gg/7jmdjDprM"}, "children": ["💬 Discord · присоединиться к сообществу"]}
+    ]})
+    result = await telegraph_request(session, "createPage", {
+        "access_token": token,
+        "title": title[:256],
+        "author_name": "NewsMuds",
+        "author_url": "https://t.me/animuds" if channel == "anime" else "https://t.me/gamemuds",
+        "content": nodes,
+        "return_content": False
+    })
+    return result["url"]
+
 def set_setting(conn, key, value):
     conn.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
     conn.commit()
@@ -404,8 +467,22 @@ async def send_long_text(bot, channel, text_value):
         await bot.send_message(channel, chunk, disable_web_page_preview=True)
 
 
-async def publish_editorial(bot, channel, caption, photo=None, session=None, full_text=""):
-    """Publish the image card followed by the full article in a native Telegram spoiler."""
+async def publish_editorial(bot, channel, caption, photo=None, session=None, full_text="", source_url=""):
+    """Publish a formatted Telegram card linking to a fully formatted Telegraph article."""
+    if session and len(plain(full_text)) > 160:
+        try:
+            title_match = re.search(r"<b>(.*?)</b>", caption, re.S)
+            article_title = html.unescape(plain(title_match.group(1))) if title_match else plain(caption)[:120]
+            article_url = await create_telegraph_article(
+                session, article_title, channel, full_text, source_url=source_url, photo_url=photo or ""
+            )
+            link = f'\\n\\n📖 <a href="{html.escape(article_url, quote=True)}">Читать полный материал</a>'
+            if DISCORD_INVITE not in caption:
+                caption = caption.replace(DISCORD_FOOTER, "") + link + DISCORD_FOOTER
+            else:
+                caption = caption.replace(DISCORD_FOOTER, link + DISCORD_FOOTER)
+        except Exception:
+            log.exception("Telegraph article creation failed; keeping Telegram full-text fallback")
     if photo:
         try:
             if len(caption) <= 1024:
@@ -1569,7 +1646,7 @@ async def publish_one(bot, session):
             log.info("Suppressed duplicate editorial event: %s", title)
             return
         try:
-            await publish_editorial(bot, CHANNELS[key], caption, photo=photo, session=session, full_text=full_text)
+            await publish_editorial(bot, CHANNELS[key], caption, photo=photo, session=session, full_text=full_text, source_url=url)
         except Exception:
             log.exception("Publish failed: %s", url)
             return
