@@ -1014,11 +1014,11 @@ def same_editorial_event(channel, title_a, summary_a, title_b, summary_b=""):
     sa, sb = set(a.split()), set(b.split())
     return len(sa & sb) >= 5 and len(sa & sb) / max(1, min(len(sa), len(sb))) >= 0.72
 
-def recent_duplicate_exists(conn, channel, title, summary=""):
+def recent_duplicate_exists(conn, channel, title, summary="", exclude_url=""):
     rows = conn.execute(
         "SELECT title, caption FROM queue WHERE channel=? AND status IN ('pending','posted') "
-        "AND created_at>=? ORDER BY created_at DESC LIMIT 250",
-        (channel, (datetime.now(timezone.utc) - timedelta(days=10)).isoformat())
+        "AND url<>? AND created_at>=? ORDER BY created_at DESC LIMIT 250",
+        (channel, exclude_url or "", (datetime.now(timezone.utc) - timedelta(days=10)).isoformat())
     ).fetchall()
     for old_title, old_caption in rows:
         if same_editorial_event(channel, title, summary, old_title, old_caption):
@@ -1479,7 +1479,7 @@ async def publish_one(bot, session):
                 if row: break
         if not row: return
         item_id, url, key, caption, photo, title = row
-        if recent_duplicate_exists(conn, key, title, caption):
+        if recent_duplicate_exists(conn, key, title, caption, exclude_url=url):
             conn.execute("UPDATE queue SET status='duplicate' WHERE id=?", (item_id,))
             conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (url, key, now.isoformat()))
             conn.commit()
