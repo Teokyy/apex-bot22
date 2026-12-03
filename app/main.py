@@ -468,20 +468,24 @@ async def send_long_text(bot, channel, text_value):
 
 
 async def publish_editorial(bot, channel, caption, photo=None, session=None, full_text="", source_url=""):
-    """Publish a formatted Telegram card linking to a fully formatted Telegraph article."""
+    """Publish a formatted Telegram card and attach a Telegraph reading page."""
     article_url = ""
-    if session and len(plain(full_text)) > 160:
+    article_body = plain(full_text) or plain(caption)
+    if session and len(article_body) > 160:
         try:
             title_match = re.search(r"<b>(.*?)</b>", caption, re.S)
             article_title = html.unescape(plain(title_match.group(1))) if title_match else plain(caption)[:120]
+            article_source = source_url
+            if not article_source:
+                source_match = re.search(r'<a\s+href=["\'](https?://[^"\']+)["\']', caption, re.I)
+                if source_match and "discord.gg" not in source_match.group(1):
+                    article_source = html.unescape(source_match.group(1))
             article_url = await create_telegraph_article(
-                session, article_title, channel, full_text, source_url=source_url, photo_url=photo or ""
+                session, article_title, channel, article_body,
+                source_url=article_source, photo_url=photo or ""
             )
-            link = f'\n\n📖 <a href="{html.escape(article_url, quote=True)}">Читать полный материал</a>'
-            if DISCORD_INVITE not in caption:
-                caption = caption.replace(DISCORD_FOOTER, "") + link + DISCORD_FOOTER
-            else:
-                caption = caption.replace(DISCORD_FOOTER, link + DISCORD_FOOTER)
+            link = f'\\n\\n📖 <a href="{html.escape(article_url, quote=True)}">Читать полный материал</a>'
+            caption = caption.replace(DISCORD_FOOTER, link + DISCORD_FOOTER) if DISCORD_FOOTER in caption else caption + link
         except Exception:
             log.exception("Telegraph article creation failed; keeping Telegram full-text fallback")
     if photo:
@@ -1508,11 +1512,10 @@ async def anime_week_worker(bot, session):
             if due and last_key != issue_key and not PAUSED["anime"]:
                 caption = await build_anime_week(session, now, launch_issue=is_launch_day)
                 if caption:
-                    await publish_editorial(bot, CHANNELS["anime"], caption)
+                    await publish_editorial(bot, CHANNELS["anime"], caption, session=session)
                     conn = db()
                     try:
                         set_setting(conn, "last_anime_week_issue", issue_key)
-                        set_setting(conn, "last_anime_week_message_id", sent.message_id)
                     finally:
                         conn.close()
                     log.info("Published anime week issue: %s", issue_key)
@@ -1539,7 +1542,7 @@ async def genre_digest_worker(bot, session):
                     result = await build_genre_digest(session, now)
                     if result:
                         caption, photo, digest_key, selected, genre_ru = result
-                        await publish_editorial(bot, CHANNELS["anime"], caption, photo=photo)
+                        await publish_editorial(bot, CHANNELS["anime"], caption, photo=photo, session=session)
                         conn = db()
                         try:
                             published_at = datetime.now(timezone.utc).isoformat()
