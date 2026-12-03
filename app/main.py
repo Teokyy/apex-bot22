@@ -536,7 +536,7 @@ def score_news(channel, title, summary):
         score = 34
         if has_studio: score += 30
         if has_franchise: score += 32
-        if re.search(r"\b(announc\w*|reveal\w*|world premiere|showcase|new game|sequel|remake|remaster|release date|launch\w*)\b|анонс|представил|дата выхода|релиз|ремейк|ремастер|сиквел", text, re.I):
+        if has_major_event:
             score += 18
         if re.search(r"\b(shut down|shutdown|acquisition|layoffs?|delayed|cancell?ed)\b|закры|увольнен|перенес|отмен", text, re.I):
             score += 12
@@ -599,19 +599,18 @@ def extract_tags(channel, original_title, translated_title, special_type=""):
     title = (original_title or "") + " " + (translated_title or "")
     text = title.lower()
     tags = ["#Аниме" if channel == "anime" else "#Игры", "#Новости"]
-
     if special_type == "giveaway":
         tags.extend(["#Раздача", "#БесплатнаяИгра"])
     elif special_type == "discount":
         tags.append("#БольшаяСкидка")
     elif channel == "anime":
-        if re.search(r"\\b(manga|manhwa|manhua|comic|chapter|volume|serialization|mangaka)\\b|манг|манхв|маньхв", text):
+        if re.search(r"\b(manga|manhwa|manhua|comic|chapter|volume|serialization|mangaka)\b|манг|манхв|маньхв", text):
             tags.append("#Манга")
-        elif re.search(r"\\b(film|movie|theatrical|box office)\\b|полнометражн|фильм", text):
+        elif re.search(r"\b(film|movie|theatrical|box office)\b|полнометражн|фильм", text):
             tags.append("#АнимеФильм")
-        elif re.search(r"\\b(trailer|teaser|pv|promo|key visual)\\b|трейлер|тизер|постер|визуал", text):
+        elif re.search(r"\b(trailer|teaser|pv|promo|key visual)\b|трейлер|тизер|постер|визуал", text):
             tags.append("#Трейлер")
-        elif re.search(r"\\b(new season|season\\s*[2-9]|sequel|anime adaptation)\\b|новый сезон|аниме адаптац", text):
+        elif re.search(r"\b(new season|season\s*[2-9]|sequel|anime adaptation)\b|новый сезон|аниме адаптац", text):
             tags.append("#Анонс")
         else:
             tags.append("#Анонс")
@@ -626,9 +625,10 @@ def extract_tags(channel, original_title, translated_title, special_type=""):
             tags.append("#Киберспорт")
         elif re.search(r"announc|reveal|unveil|анонс|представил", text):
             tags.append("#Анонс")
-
-    # Add a recognizable franchise/title tag only when it is genuinely present.
-    candidates = re.findall(r"[«“\\\"']([^»”\\\"']{2,48})[»”\\\"']|\\b(?:[A-Z][a-zA-Z0-9]+(?:\\s+[A-Z][a-zA-Z0-9]+){0,3}|[A-Z]{2,}[0-9]*|[A-Za-z]+\\s*\\d{1,4})\\b", title)
+    candidates = re.findall(
+        r"[«“\"']([^»”\"']{2,48})[»”\"']|\b(?:[A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+){0,3}|[A-Z]{2,}[0-9]*|[A-Za-z]+\s*\d{1,4})\b",
+        title
+    )
     for candidate in candidates:
         candidate = candidate[0] if isinstance(candidate, tuple) else candidate
         tag = slug_tag(candidate)
@@ -639,10 +639,7 @@ def extract_tags(channel, original_title, translated_title, special_type=""):
             tags.append(tag)
         if len(tags) >= 5:
             break
-
-    # Preserve order and guarantee unique hashtags.
-    unique = []
-    seen = set()
+    unique, seen = [], set()
     for tag in tags:
         key = tag.casefold()
         if tag.startswith("#") and key not in seen:
@@ -652,10 +649,14 @@ def extract_tags(channel, original_title, translated_title, special_type=""):
 
 def classify_anime(title, summary):
     text = (title + " " + summary).lower()
-    if re.search(r"\\b(manga|manhwa|manhua|comic|chapter|volume|serialization|mangaka)\\b|манг|манхв|маньхв", text): return "📚 МАНГА", "#Манга"
-    if re.search(r"\\b(film|movie|theatrical|box office)\\b|полнометражн|фильм", text): return "🎬 АНИМЕ-ФИЛЬМ", "#АнимеФильм"
-    if re.search(r"\\b(trailer|teaser|pv\\b|promo|new video|key visual)\\b|трейлер|тизер|постер", text): return "🎞 ТРЕЙЛЕР ИЛИ ВИЗУАЛ", "#Трейлер"
-    if re.search(r"\\b(new season|season\\s*[2-9]|sequel)\\b", text): return "✨ НОВЫЙ СЕЗОН", "#Аниме"
+    if re.search(r"\b(manga|manhwa|manhua|comic|chapter|volume|serialization|mangaka)\b|манг|манхв|маньхв", text):
+        return "📚 МАНГА", "#Манга"
+    if re.search(r"\b(film|movie|theatrical|box office)\b|полнометражн|фильм", text):
+        return "🎬 АНИМЕ-ФИЛЬМ", "#АнимеФильм"
+    if re.search(r"\b(trailer|teaser|pv\b|promo|new video|key visual)\b|трейлер|тизер|постер", text):
+        return "🎞 ТРЕЙЛЕР ИЛИ ВИЗУАЛ", "#Трейлер"
+    if re.search(r"\b(new season|season\s*[2-9]|sequel)\b", text):
+        return "✨ НОВЫЙ СЕЗОН", "#Аниме"
     return "✨ АНИМЕ", "#Аниме"
 
 def anime_title_matches(candidate, title, summary):
