@@ -89,6 +89,10 @@ FEEDS = {
         ("The Anime Daily", "https://www.theanimedaily.com/feed/"),
         ("All the Anime", "https://blog.alltheanime.com/feed/"),
         ("VIZ Blog", "https://www.viz.com/blog/anime/rss"),
+        ("Honey's Anime", "https://honeysanime.com/feed/"),
+        ("AnimeNation", "https://www.animenation.net/blog/feed/"),
+        ("Random Curiosity", "https://randomc.net/feed/"),
+        ("Otaku USA Magazine", "https://otakuusamagazine.com/feed/"),
     ],
     "gaming": [
         ("Gematsu", "https://www.gematsu.com/feed"),
@@ -110,6 +114,7 @@ FEEDS = {
         ("Ars Technica Gaming", "https://feeds.arstechnica.com/arstechnica/gaming/"),
         ("GamingOnLinux", "https://gamingonlinux.com/article_rss.php"),
         ("Xbox Wire", "https://news.xbox.com/en-us/feed/"),
+        ("Game Developer", "https://www.gamedeveloper.com/rss.xml"),
     ],
 }
 ANIME_INCLUDE = re.compile(r"\b(anime|manga|manhwa|manhua|tv anime|anime film|anime movie|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|release date|airs|airing|debut|trailer|teaser|pv\b|promo|new video|cast|staff|visual|key visual|theme song|opening theme|ending theme|final chapter|serialization|serialized|manga creator|hiatus|returns to|resumes|volume \d+|film reveals|movie reveals)\b|announc\w*|adapt\w*|premier\w*|アニメ|漫画|マンガ|放送|公開|発表|制作|第[二三四五六七八九十0-9]+期|予告|キャスト|声優|ビジュアル|主題歌|最終回|連載|休載|再開", re.I)
