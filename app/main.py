@@ -1471,8 +1471,15 @@ async def _rubric_rss_item(session, pattern, channel_key="anime"):
     if not candidates:
         return None
     _, source, entry, title, summary, link = candidates[0]
+    # The RSS teaser is not the article: retrieve the source page before drafting.
+    if len(plain(summary)) < 1100:
+        body = await fetch_article_text(session, link)
+        if len(body) > len(plain(summary)):
+            summary = body
+    if len(plain(summary)) < 220:
+        return None
     translated_title = await translate_ru(session, title)
-    translated_summary = await translate_ru(session, summary[:1200]) if summary else ""
+    translated_summary = await translate_ru(session, summary[:3500]) if summary else ""
     return source, entry, translated_title, translated_summary, link
 
 async def _rubric_ranked_post(session, now):
