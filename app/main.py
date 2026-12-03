@@ -1655,11 +1655,45 @@ async def resume(message):
     await message.answer("Возобновлено: " + target)
 
 async def testpost(message):
-    if not admin(message): return
+    """Send a real layout preview: concise lead + expandable details + one Discord CTA."""
+    if not admin(message):
+        return
     target = (message.text or "").partition(" ")[2].strip().lower() or "all"
-    for key in (("anime","gaming") if target == "all" else (("anime",) if target in ("anime","animuds") else ("gaming",))):
-        await message.bot.send_message(CHANNELS[key], "<b>ТЕСТОВАЯ ПУБЛИКАЦИЯ NEWSMUDS</b>\n\nБот подключён к каналу. Это проверочный пост — его можно удалить.")
-    await message.answer("Тестовая публикация отправлена.")
+    if target not in ("all", "anime", "animuds", "gaming", "gamemuds"):
+        await message.answer("Использование: /testpost [anime|gaming|all]")
+        return
+
+    samples = {
+        "anime": (
+            "✨ <b>ТЕСТ ОФОРМЛЕНИЯ · ANIMUDS</b>",
+            "<b>Новый сезон любимого сериала: что важно знать перед просмотром</b>",
+            "Студия объявила продолжение истории. В короткой версии — только главное: подтверждён сам проект, а точная дата премьеры пока не названа.",
+            "В полном материале редакция обычно раскрывает контекст анонса, кто работает над проектом, что известно о сюжете и составе команды, какие детали подтверждены официально, а какие пока остаются слухами. Здесь также будут указаны японское и русское названия тайтла, если они подтверждены каталогом, и ссылки на первоисточники. Это демонстрационный текст, а не реальная новость."
+        ),
+        "gaming": (
+            "🎮 <b>ТЕСТ ОФОРМЛЕНИЯ · GAMEMUDS</b>",
+            "<b>Студия показала новый проект — разбираем главное</b>",
+            "Коротко: разработчики представили игру и поделились первыми подробностями. Дата выхода и список платформ будут указаны только после официального подтверждения.",
+            "В подробной части настоящей публикации будут разобраны жанр и сеттинг, ключевые особенности игрового процесса, заявленные платформы, окно релиза, планы разработчиков и важные ограничения. Отдельно отметим, что именно подтверждено первоисточником, а что пока неизвестно. Здесь же появится ссылка на оригинальную публикацию и трейлер, если он доступен. Это демонстрационный текст, а не реальная новость."
+        )
+    }
+
+    targets = ("anime", "gaming") if target == "all" else (("anime",) if target in ("anime", "animuds") else ("gaming",))
+    for key in targets:
+        label, title, lead, details = samples[key]
+        body = (
+            f"{label}\\n\\n"
+            f"{title}\\n\\n"
+            f"<b>Коротко</b>\\n{lead}\\n\\n"
+            f"<tg-spoiler>📖 <b>Подробности — нажми, чтобы раскрыть</b>\\n\\n{details}</tg-spoiler>\\n\\n"
+            f"━━━━━━━━━━━━\\n"
+            f"{'#Аниме #ТестОформления' if key == 'anime' else '#Игры #ТестОформления'}\\n"
+            f'<a href="https://discord.gg/7jmdjDprM">💬 Наш Discord · присоединяйся к сообществу</a>'
+        )
+        await message.bot.send_message(
+            CHANNELS[key], body, disable_web_page_preview=True
+        )
+    await message.answer("Готово: тестовый пост отправлен в " + (", ".join("AniMuds" if x == "anime" else "GameMuds" for x in targets)) + ". Проверь спойлер и Discord-ссылку внутри одного сообщения.")
 
 async def test_rubrics(message):
     """Publish one clearly marked layout sample for every editorial rubric."""
