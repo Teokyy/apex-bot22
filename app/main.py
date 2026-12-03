@@ -1372,7 +1372,7 @@ async def test_rubrics(message):
 
 RUBRIC_PUBLISH_LOCK = asyncio.Lock()
 
-async def _rubric_rss_item(session, pattern):
+async def _rubric_rss_item(session, pattern, channel_key="anime"):
     """Return one recent, source-backed RSS item; fetch feeds concurrently with hard HTTP timeouts."""
     async def load_feed(source, feed_url):
         try:
@@ -1588,6 +1588,82 @@ async def publish_all_rubrics(message):
                     report.append("Лента новостей — пропуск: свежая новость не прошла редакционный фильтр.")
             else:
                 report.append("Лента новостей — уже опубликовано сегодня.")
+
+            # GameMuds: independent editorial rubrics backed by gaming RSS and store APIs.
+            game_rubrics = [
+                ("gaming_news", "Главное в игровой индустрии", re.compile(
+                    r"announc|reveal|unveil|release date|launch|shut.?down|acquisition|layoff|delay|cancel|анонс|представил|дата выхода|закры|увольнен|перенос|отмен", re.I)),
+                ("game_releases", "На этой неделе в релизе", re.compile(
+                    r"release date|launch date|releases|launches|coming to|out now|available now|релиз|дата выхода|выходит|вышла|запуск", re.I)),
+                ("game_updates", "Патч-ноутс", re.compile(
+                    r"major update|update\s*\d|patch|expansion|dlc|season\s*\d|обновлен|патч|дополнени|сезон", re.I)),
+                ("game_studios", "За кулисами индустрии", re.compile(
+                    r"studio|developer|publisher|development|production|acquisition|layoff|студи|разработчик|издател|разработк|сделк|увольнен", re.I)),
+                ("esports", "Киберспорт", re.compile(
+                    r"esports|e-sports|tournament|championship|major\b|finals|qualifier|counter.?strike|valorant|dota 2|league of legends|киберспорт|турнир|чемпионат|финал|квалификац", re.I)),
+                ("game_radar", "Игровой радар", re.compile(
+                    r"trailer|teaser|gameplay reveal|new game|remake|remaster|sequel|world premiere|showcase|анонс|трейлер|геймплей|ремейк|ремастер|сиквел", re.I)),
+            ]
+            for rubric, heading, pattern in game_rubrics:
+                if rubric in done:
+                    report.append(heading + " — уже опубликовано сегодня.")
+                    continue
+                try:
+                    item = await _rubric_rss_item(session, pattern, channel_key="gaming")
+                    if item:
+                        source, entry, title, summary, link = item
+                        body = (f"🎮 <b>{html.escape(heading.upper())}</b>\\n\\n"
+                                f"<b>{html.escape(title[:220])}</b>\\n\\n"
+                                f"{html.escape(summary[:1000] or 'Подробности события — в первоисточнике.')}\\n\\n"
+                                f'<a href="{html.escape(link, quote=True)}">Читать первоисточник</a>\\n'
+                                f"<i>Источник: {html.escape(source)}</i>\\n#GameMuds")
+                        jobs.append((rubric, "gaming", body, image_url(entry)))
+                    else:
+                        report.append(heading + " — пропуск: свежего подтверждённого материала не найдено.")
+                except Exception as exc:
+                    log.warning("GameMuds rubric failed: %s", rubric, exc_info=True)
+                    report.append(heading + " — ошибка источника: " + str(exc)[:120])
+
+            # Free games and deep discounts come only from verified Epic/Steam store APIs.
+            rubric = "game_deals"
+            if rubric not in done:
+                try:
+                    await collect_store_promotions(session)
+                    conn = db()
+                    try:
+                        row = conn.execute(
+                            "SELECT caption,photo FROM queue WHERE channel='gaming' AND status='pending' "
+                            "AND (caption LIKE '%РАЗДАЧА ИГРЫ%' OR caption LIKE '%БОЛЬШАЯ СКИДКА%') "
+                            "ORDER BY score DESC, created_at DESC LIMIT 1").fetchone()
+                    finally:
+                        conn.close()
+                    if row:
+                        jobs.append((rubric, "gaming", "🆓 <b>БЕСПЛАТНО И ВЫГОДНО</b>\\n\\n" + row[0], row[1]))
+                    else:
+                        report.append("Бесплатно и выгодно — пропуск: активной раздачи или подходящей скидки не найдено.")
+                except Exception as exc:
+                    log.warning("Game deals rubric failed", exc_info=True)
+                    report.append("Бесплатно и выгодно — ошибка магазина: " + str(exc)[:120])
+            else:
+                report.append("Бесплатно и выгодно — уже опубликовано сегодня.")
+
+            # Gaming news feed as the general daily digest.
+            rubric = "game_news_digest"
+            if rubric not in done:
+                await collect_channel(session, "gaming")
+                conn = db()
+                try:
+                    row = conn.execute(
+                        "SELECT caption,photo FROM queue WHERE channel='gaming' AND status='pending' "
+                        "ORDER BY score DESC, created_at DESC LIMIT 1").fetchone()
+                finally:
+                    conn.close()
+                if row:
+                    jobs.append((rubric, "gaming", row[0], row[1]))
+                else:
+                    report.append("Игровая лента — пропуск: свежая новость не прошла редакционный фильтр.")
+            else:
+                report.append("Игровая лента — уже опубликовано сегодня.")
 
             try:
                 await status_message.edit_text(f"Источники проверены. Подготовлено публикаций: {len(jobs)}. Начинаю отправку в каналы…")
