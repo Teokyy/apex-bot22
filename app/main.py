@@ -322,16 +322,22 @@ def with_discord_footer(text_value):
 
 
 async def send_long_text(bot, channel, text_value):
-    """Send complete editorial text with a consistent Discord community footer."""
+    """Send complete editorial text in readable, explicitly numbered Telegram parts."""
     remaining = with_discord_footer(text_value)
+    chunks = []
     while remaining:
-        if len(remaining) <= 4096:
-            chunk, remaining = remaining, ""
-        else:
-            cut = remaining.rfind("\n", 0, 4096)
-            if cut < 1500:
-                cut = 4096
-            chunk, remaining = remaining[:cut], remaining[cut:].lstrip("\n")
+        if len(remaining) <= 3900:
+            chunks.append(remaining)
+            break
+        cut = remaining.rfind("\n", 0, 3900)
+        if cut < 1200:
+            cut = 3900
+        chunks.append(remaining[:cut])
+        remaining = remaining[cut:].lstrip("\n")
+    total = len(chunks)
+    for index, chunk in enumerate(chunks, 1):
+        if total > 1:
+            chunk = f"<b>Часть {index}/{total}</b>\n\n" + chunk
         await bot.send_message(channel, chunk, disable_web_page_preview=True)
 
 async def publish_editorial(bot, channel, caption, photo=None, session=None):
@@ -1063,6 +1069,35 @@ async def build_genre_digest(session, local_date):
         log.exception("Could not build daily genre digest for %s", genre_ru)
         return None
 
+async def russian_anime_title(session, title):
+    """Resolve a verified Russian title from Shikimori; never machine-invent one."""
+    query = plain(title)[:100]
+    if not query:
+        return ""
+    cache_key = "week-title:" + query.casefold()
+    if cache_key in SHIKIMORI_CACHE:
+        return SHIKIMORI_CACHE[cache_key]
+    try:
+        async with session.get(
+            "https://shikimori.one/api/animes",
+            params={"search": query, "limit": 5, "order": "popularity"},
+            headers=HEADERS, timeout=HTTP_TIMEOUT,
+        ) as response:
+            response.raise_for_status()
+            results = await response.json(content_type=None)
+        match = next((item for item in results if
+                      anime_title_matches(item.get("name", ""), query, "") or
+                      anime_title_matches(item.get("russian", ""), query, "")), None)
+        russian = plain(match.get("russian") or "") if match else ""
+        if russian and russian.casefold() != query.casefold():
+            SHIKIMORI_CACHE[cache_key] = russian
+            return russian
+    except Exception:
+        log.debug("Russian schedule title lookup failed for %s", query, exc_info=True)
+    SHIKIMORI_CACHE[cache_key] = ""
+    return ""
+
+
 async def build_anime_week(session, now, launch_issue=False):
     """Build the weekly episode schedule from AniList's airing schedule API."""
     try:
@@ -1112,6 +1147,16 @@ async def build_anime_week(session, now, launch_issue=False):
         if not entries:
             log.warning("Anime week skipped: AniList returned no airing schedule for the next 7 days")
             return None
+
+        # Resolve Russian names in parallel with a small concurrency cap.
+        title_gate = asyncio.Semaphore(5)
+        async def resolve_entry(entry):
+            async with title_gate:
+                russian = await russian_anime_title(session, entry[1])
+            if russian:
+                return (entry[0], f"{entry[1]} ({russian})", entry[2], entry[3], entry[4])
+            return entry
+        entries = await asyncio.gather(*(resolve_entry(entry) for entry in entries))
 
         by_day = {}
         for entry in entries:
