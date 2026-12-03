@@ -289,9 +289,23 @@ async def page_image(session, link):
     return None
 
 
+DISCORD_INVITE = "https://discord.gg/7jmdjDprM"
+DISCORD_FOOTER = (
+    "\\n\\n━━━━━━━━━━━━━━\\n"
+    "💬 <b>Наше сообщество в Discord</b>\\n"
+    '<a href="https://discord.gg/7jmdjDprM">Присоединяйся к нам · Discord</a>'
+)
+
+def with_discord_footer(text_value):
+    text_value = text_value or ""
+    if DISCORD_INVITE in text_value:
+        return text_value
+    return text_value.rstrip() + DISCORD_FOOTER
+
+
 async def send_long_text(bot, channel, text_value):
-    """Send complete editorial text in Telegram-safe chunks without dropping list items."""
-    remaining = text_value or ""
+    """Send complete editorial text with a consistent Discord community footer."""
+    remaining = with_discord_footer(text_value)
     while remaining:
         if len(remaining) <= 4096:
             chunk, remaining = remaining, ""
@@ -303,7 +317,8 @@ async def send_long_text(bot, channel, text_value):
         await bot.send_message(channel, chunk, disable_web_page_preview=True)
 
 async def publish_editorial(bot, channel, caption, photo=None, session=None):
-    """Use the source image as-is; if absent/unavailable, publish text instead."""
+    """Publish editorial content with a consistent Discord community footer."""
+    caption = with_discord_footer(caption)
     if not photo and session:
         # The article page can expose an original Open Graph image even when RSS omits it.
         photo = None
