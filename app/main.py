@@ -538,8 +538,12 @@ def score_news(channel, title, summary):
         if has_franchise: score += 32
         if has_major_event:
             score += 18
-        if re.search(r"\\b(new game|sequel|remake|remaster)\\b", text, re.I):
+        if any(term in text for term in ("new game", "sequel", "remake", "remaster")):
             score += 12
+        if any(term in text for term in ("trailer", "gameplay reveal", "teaser")):
+            score += 10
+        if "release date" in text or "launch date" in text:
+            score += 8
         if re.search(r"\\b(trailer|gameplay reveal|teaser)\\b", text, re.I):
             score += 10
         if re.search(r"\\b(release date|launch date)\\b", text, re.I):
@@ -631,14 +635,17 @@ def extract_tags(channel, original_title, translated_title, special_type=""):
             tags.append("#Киберспорт")
         elif re.search(r"announc|reveal|unveil|анонс|представил", text):
             tags.append("#Анонс")
-    candidates = re.findall(
-        r"\b[A-Z][a-zA-Z]{2,}\b|\b[A-Z]{2,}[0-9]*\b|\b[A-Za-z]+\s+\d{1,4}\b",
-        title
-    )
-    ignored = {"the", "this", "new", "officially", "announced", "season", "chapter", "trailer", "release", "second", "first"}
+    candidates = []
+    if channel == "gaming":
+        franchise = GAME_FRANCHISES.search(title)
+        if franchise:
+            candidates.append(franchise.group(0))
+    ignored = {"the", "this", "new", "officially", "announced", "season", "chapter", "trailer", "release", "second", "first", "rpg"}
+    for word in title.split():
+        candidate = re.sub(r"^[^A-Za-zА-Яа-яЁё0-9]+|[^A-Za-zА-Яа-яЁё0-9]+$", "", word)
+        if len(candidate) >= 3 and candidate[0].isupper() and candidate.casefold() not in ignored:
+            candidates.append(candidate)
     for candidate in candidates:
-        if candidate.casefold() in ignored:
-            continue
         tag = slug_tag(candidate)
         if tag and tag.casefold() not in {x.casefold() for x in tags} and tag.casefold() not in {
             "#the", "#this", "#new", "#official", "#anime", "#game", "#games",
