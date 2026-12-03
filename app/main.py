@@ -407,42 +407,59 @@ def slug_tag(value):
     return "#" + value[:32]
 
 def extract_tags(channel, original_title, translated_title, special_type=""):
-    title = original_title or translated_title
+    title = (original_title or "") + " " + (translated_title or "")
+    text = title.lower()
     tags = ["#Аниме" if channel == "anime" else "#Игры", "#Новости"]
+
     if special_type == "giveaway":
         tags.extend(["#Раздача", "#БесплатнаяИгра"])
     elif special_type == "discount":
         tags.append("#БольшаяСкидка")
-    if channel == "anime":
-        tags.append(classify_anime(original_title, "")[1])
+    elif channel == "anime":
+        if re.search(r"\\b(manga|manhwa|manhua|comic|chapter|volume|serialization|mangaka)\\b|манг|манхв|маньхв", text):
+            tags.append("#Манга")
+        elif re.search(r"\\b(film|movie|theatrical|box office)\\b|полнометражн|фильм", text):
+            tags.append("#АнимеФильм")
+        elif re.search(r"\\b(trailer|teaser|pv|promo|key visual)\\b|трейлер|тизер|постер|визуал", text):
+            tags.append("#Трейлер")
+        elif re.search(r"\\b(new season|season\\s*[2-9]|sequel|anime adaptation)\\b|новый сезон|аниме адаптац", text):
+            tags.append("#Анонс")
+        else:
+            tags.append("#Анонс")
     else:
-        text = (original_title + " " + translated_title).lower()
-        if special_type:
-            pass
-        elif re.search(r"trailer|teaser|gameplay reveal", text): tags.append("#Трейлер")
-        elif re.search(r"release date|launch|out now|available now", text): tags.append("#Релиз")
-        elif re.search(r"major update|expansion|dlc", text): tags.append("#Обновление")
-        elif re.search(r"tournament|championship|esports", text): tags.append("#Киберспорт")
-        elif re.search(r"announc|reveal|unveil", text): tags.append("#Анонс")
-    # Prefer named franchise/game entities: quoted names, title-case multiword names,
-    # known acronym/numbered franchise forms; never turn generic news words into tags.
-    candidates = re.findall(r"[«“\"']([^»”\"']{2,48})[»”\"']|\b(?:[A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+){0,3}|[A-Z]{2,}[0-9]*|[A-Za-z]+\s*\d{1,4})\b", title)
+        if re.search(r"trailer|teaser|gameplay reveal|трейлер|тизер", text):
+            tags.append("#Трейлер")
+        elif re.search(r"release date|launch|out now|available now|релиз|дата выхода", text):
+            tags.append("#Релиз")
+        elif re.search(r"major update|expansion|dlc|обновлен|дополнени|патч", text):
+            tags.append("#Обновление")
+        elif re.search(r"tournament|championship|esports|киберспорт|турнир", text):
+            tags.append("#Киберспорт")
+        elif re.search(r"announc|reveal|unveil|анонс|представил", text):
+            tags.append("#Анонс")
+
+    # Add a recognizable franchise/title tag only when it is genuinely present.
+    candidates = re.findall(r"[«“\\\"']([^»”\\\"']{2,48})[»”\\\"']|\\b(?:[A-Z][a-zA-Z0-9]+(?:\\s+[A-Z][a-zA-Z0-9]+){0,3}|[A-Z]{2,}[0-9]*|[A-Za-z]+\\s*\\d{1,4})\\b", title)
     for candidate in candidates:
         candidate = candidate[0] if isinstance(candidate, tuple) else candidate
         tag = slug_tag(candidate)
-        if tag and tag.lower() not in {x.lower() for x in tags} and tag.lower() not in {"#the", "#this", "#new", "#official", "#anime", "#game", "#games", "#season", "#chapter", "#volume", "#trailer", "#announced", "#release"}:
+        if tag and tag.casefold() not in {x.casefold() for x in tags} and tag.casefold() not in {
+            "#the", "#this", "#new", "#official", "#anime", "#game", "#games",
+            "#season", "#chapter", "#volume", "#trailer", "#announced", "#release"
+        }:
             tags.append(tag)
-        if len(tags) >= 5: break
-    if len(tags) == 2:
-        # Use the most distinctive meaningful title words as a safe fallback.
-        words = re.findall(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё0-9]{3,}", title)
-        stop = {"official", "announced", "announcement", "trailer", "reveals", "release", "date", "anime", "game", "games", "новый", "новая", "анонс", "аниме", "игра", "игры", "трейлер"}
-        for word in words:
-            if word.lower() in stop: continue
-            tag = slug_tag(word)
-            if tag.lower() not in {x.lower() for x in tags}: tags.append(tag)
-            if len(tags) >= 3: break
-    return " ".join(tags[:5])
+        if len(tags) >= 5:
+            break
+
+    # Preserve order and guarantee unique hashtags.
+    unique = []
+    seen = set()
+    for tag in tags:
+        key = tag.casefold()
+        if tag.startswith("#") and key not in seen:
+            unique.append(tag)
+            seen.add(key)
+    return " ".join(unique[:5])
 
 def classify_anime(title, summary):
     text = (title + " " + summary).lower()
