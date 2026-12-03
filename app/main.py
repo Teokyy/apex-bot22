@@ -469,6 +469,7 @@ async def send_long_text(bot, channel, text_value):
 
 async def publish_editorial(bot, channel, caption, photo=None, session=None, full_text="", source_url=""):
     """Publish a formatted Telegram card linking to a fully formatted Telegraph article."""
+    article_url = ""
     if session and len(plain(full_text)) > 160:
         try:
             title_match = re.search(r"<b>(.*?)</b>", caption, re.S)
