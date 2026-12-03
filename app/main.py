@@ -1472,6 +1472,33 @@ async def collect_worker(session):
 def pending_count(conn, channel):
     return conn.execute("SELECT COUNT(*) FROM queue WHERE status='pending' AND channel=?", (channel,)).fetchone()[0]
 
+def compact_legacy_caption(channel, caption, fallback_title, url):
+    """Rebuild queued pre-redesign posts so the old backlog cannot leak the broken layout."""
+    if "<tg-spoiler>" in (caption or "") and len(caption or "") <= 1024:
+        return caption
+    if "Первоисточник" not in (caption or "") and "Читать полностью в источнике" not in (caption or "") and len(caption or "") <= 1024:
+        return caption
+    bold = re.findall(r"<b>(.*?)</b>", caption or "", re.S)
+    category = bold[0] if bold else ("🎮 ИГРОВЫЕ НОВОСТИ" if channel == "gaming" else "✨ АНИМЕ")
+    title = html.unescape(re.sub(r"<[^>]+>", "", bold[1])).strip() if len(bold) > 1 else plain(fallback_title)
+    source_match = re.search(r"Источник:\s*([^<·]+)", caption or "")
+    source = plain(source_match.group(1)) if source_match else ("Steam" if "store.steampowered.com" in url else "Первоисточник")
+    link_match = re.search(r'href=["\']([^"\']+)["\'][^>]*>(?:Читать полностью в источнике|Первоисточник)', caption or "", re.I)
+    source_url = html.unescape(link_match.group(1)) if link_match else url
+    body = caption or ""
+    if len(bold) > 1:
+        body = body.split(bold[1], 1)[-1]
+    body = re.sub(r"<a\b[^>]*>.*?</a>", " ", body, flags=re.I | re.S)
+    body = re.sub(r"Источник:.*$", " ", body, flags=re.I | re.S)
+    body = re.sub(r"#\w+", " ", body)
+    body = plain(body)
+    body = re.sub(r"Наше сообщество в Discord.*$", "", body, flags=re.I)
+    if len(body) < 80:
+        body = "Подробности события и дополнительный контекст доступны в первоисточнике."
+    rebuilt = format_caption(channel, source, title or plain(fallback_title), body, title or fallback_title, source_url)
+    return rebuilt
+
+
 async def publish_one(bot, session):
     conn = db()
     try:
@@ -1507,6 +1534,11 @@ async def publish_one(bot, session):
                 if row: break
         if not row: return
         item_id, url, key, caption, photo, title = row
+        compacted = compact_legacy_caption(key, caption, title, url)
+        if compacted != caption:
+            caption = compacted
+            conn.execute("UPDATE queue SET caption=? WHERE id=?", (caption, item_id))
+            conn.commit()
         if recent_duplicate_exists(conn, key, title, caption, exclude_url=url):
             conn.execute("UPDATE queue SET status='duplicate' WHERE id=?", (item_id,))
             conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (url, key, now.isoformat()))
