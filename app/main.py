@@ -901,6 +901,13 @@ async def collect_channel(session, key):
                 summary = await translate_ru(session, source_text[:5200 if key == "anime" else 5200]) if source_text else ""
                 anime_extra = await shikimori_recommendation(session, original_title, original_summary) if key == "anime" else ""
                 gaming_extra = await steam_game_info(session, original_title, original_summary) if key == "gaming" else ""
+                # Keep the source title recognizable and add the verified Russian title in brackets.
+                if key == "anime" and anime_extra:
+                    russian_match = re.search(r"<b>О тайтле:</b> ([^<]+)", anime_extra)
+                    if russian_match:
+                        russian_name = plain(russian_match.group(1))
+                        if russian_name and russian_name.casefold() not in title.casefold():
+                            title = f"{plain(original_title)} ({russian_name})"
                 # Top-500 Shikimori anime receive an emergency-priority score.
                 # This is deliberately separate from the ordinary 0-100 editorial score.
                 if key == "anime":
