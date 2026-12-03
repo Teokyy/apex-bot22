@@ -632,6 +632,268 @@ def extract_tags(channel, original_title, translated_title, special_type=""):
         elif re.search(r"announc|reveal|unveil|анонс|представил", text):
             tags.append("#Анонс")
     candidates = re.findall(
+        r"\b[A-Z][a-zA-Z]{2,}\b|\b[A-Z]{2,}[0-9]*\b|\b[A-Za-z]+\s+\d{1,4}\b",
+        title
+    )
+    ignored = {"the", "this", "new", "officially", "announced", "season", "chapter", "trailer", "release", "second", "first"}
+    for candidate in candidates:
+        if candidate.casefold() in ignored:
+            continue
+        tag = slug_tag(candidate)
+        if tag and tag.casefold() not in {x.casefold() for x in tags} and tag.casefold() not in {
+            "#the", "#this", "#new", "#official", "#anime", "#game", "#games",
+            "#season", "#chapter", "#volume", "#trailer", "#announced", "#release"
+        }:
+            tags.append(tag)
+        if len(tags) >= 5:
+            break
+    unique, seen = [], set()
+    for tag in tags:
+        key = tag.casefold()
+        if tag.startswith("#") and key not in seen:
+            unique.append(tag)
+            seen.add(key)
+    return " ".join(unique[:5])
+def score_news(channel, title, summary):
+    text = (title + " " + summary).lower()
+    if channel == "gaming":
+        if GAME_EXCLUDE.search(text):
+            return 0
+        has_studio = bool(GAME_STUDIOS.search(text))
+        has_franchise = bool(GAME_FRANCHISES.search(text))
+        has_major_event = bool(GAME_MAJOR_EVENT.search(text))
+        if not (GAME_INCLUDE.search(text) or has_studio or has_franchise) or not has_major_event:
+            return 0
+        score = 34
+        if has_studio: score += 30
+        if has_franchise: score += 32
+        if has_major_event:
+            score += 18
+        if re.search(r"\b(new game|sequel|remake|remaster)\b", text, re.I):
+            score += 12
+        if re.search(r"\b(trailer|gameplay reveal|teaser)\b", text, re.I):
+            score += 10
+        if re.search(r"\b(release date|launch date)\b", text, re.I):
+            score += 8
+        if re.search(r"\b(shut down|shutdown|acquisition|layoffs?|delayed|cancell?ed)\b|закры|увольнен|перенес|отмен", text, re.I):
+            score += 12
+        if re.search(r"rumou?r|reportedly|allegedly|leak\b|unconfirmed|слух|утечк|неподтвержден", text, re.I):
+            score -= 20
+        if len(title) < 18: score -= 8
+        return max(0, min(100, score))
+    if channel == "anime":
+        if ANIME_EXCLUDE.search(text) or not ANIME_INCLUDE.search(text) or not ANIME_STRONG.search(title + " " + summary):
+            return 0
+        score = 45
+        weights = [
+            (r"officially announced|announces|announcement|announc\w*", 25),
+            (r"release date|premiere date|airs on|premieres|premier\w*", 22),
+            (r"new season|season [2-9]|sequel|gets a tv anime|adaptation", 22),
+            (r"trailer|teaser|pv|key visual|new visual", 14),
+            (r"anime film|anime movie|theatrical film", 15),
+            (r"final chapter|manga returns|resumes serialization", 10),
+        ]
+    else:
+        if GAME_EXCLUDE.search(text) or not GAME_INCLUDE.search(text) or not GAME_STRONG.search(title + " " + summary):
+            return 0
+        score = 38
+        weights = [
+            (r"officially announced|announces|announcement|announc\w*|world premiere", 25),
+            (r"release date|launch date|launches|out now|available now", 22),
+            (r"new game|sequel|remake|remaster|new ip", 20),
+            (r"major update|expansion|dlc|story expansion", 14),
+            (r"trailer|gameplay reveal|teaser|reveal\w*", 13),
+            (r"studio|developer|publisher|acquisition|shut down|shutdown", 8),
+            (r"esports|tournament|championship", 10),
+        ]
+    for pattern, points in weights:
+        if re.search(pattern, text, re.I): score += points
+    if re.search(r"rumou?r|reportedly|allegedly|leak\b|unconfirmed", text, re.I): score -= 18
+    if len(title) < 18: score -= 8
+    return max(0, min(100, score))
+
+def relevant_anime(title, summary):
+    return score_news("anime", title, summary) > 0
+
+def entry_age_hours(entry):
+    parsed = entry.get("published_parsed") or entry.get("updated_parsed")
+    if not parsed:
+        return None
+    try:
+        published = datetime(*parsed[:6], tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - published).total_seconds() / 3600
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+def slug_tag(value):
+    value = plain(value)
+    value = re.sub(r"[^A-Za-zА-Яа-яЁё0-9]", "", value)
+    if not value: return ""
+    if value[0].isdigit(): value = "N" + value
+    return "#" + value[:32]
+
+def extract_tags(channel, original_title, translated_title, special_type=""):
+    title = (original_title or "") + " " + (translated_title or "")
+    text = title.lower()
+    tags = ["#Аниме" if channel == "anime" else "#Игры", "#Новости"]
+    if special_type == "giveaway":
+        tags.extend(["#Раздача", "#БесплатнаяИгра"])
+    elif special_type == "discount":
+        tags.append("#БольшаяСкидка")
+    elif channel == "anime":
+        if re.search(r"\b(manga|manhwa|manhua|comic|chapter|volume|serialization|mangaka)\b|манг|манхв|маньхв", text):
+            tags.append("#Манга")
+        elif re.search(r"\b(film|movie|theatrical|box office)\b|полнометражн|фильм", text):
+            tags.append("#АнимеФильм")
+        elif re.search(r"\b(trailer|teaser|pv|promo|key visual)\b|трейлер|тизер|постер|визуал", text):
+            tags.append("#Трейлер")
+        elif re.search(r"\b(new season|season\s*[2-9]|sequel|anime adaptation)\b|новый сезон|аниме адаптац", text):
+            tags.append("#Анонс")
+        else:
+            tags.append("#Анонс")
+    else:
+        if re.search(r"trailer|teaser|gameplay reveal|трейлер|тизер", text):
+            tags.append("#Трейлер")
+        elif re.search(r"release date|launch|out now|available now|релиз|дата выхода", text):
+            tags.append("#Релиз")
+        elif re.search(r"major update|expansion|dlc|обновлен|дополнени|патч", text):
+            tags.append("#Обновление")
+        elif re.search(r"tournament|championship|esports|киберспорт|турнир", text):
+            tags.append("#Киберспорт")
+        elif re.search(r"announc|reveal|unveil|анонс|представил", text):
+            tags.append("#Анонс")
+    candidates = re.findall(
+        r"\b[A-Z][a-zA-Z]{2,}\b|\b[A-Z]{2,}[0-9]*\b|\b[A-Za-z]+\s+\d{1,4}\b",
+        title
+    )
+    ignored = {"the", "this", "new", "officially", "announced", "season", "chapter", "trailer", "release", "second", "first"}
+    for candidate in candidates:
+        if candidate.casefold() in ignored:
+            continue
+        tag = slug_tag(candidate)
+        if tag and tag.casefold() not in {x.casefold() for x in tags} and tag.casefold() not in {
+            "#the", "#this", "#new", "#official", "#anime", "#game", "#games",
+            "#season", "#chapter", "#volume", "#trailer", "#announced", "#release"
+        }:
+            tags.append(tag)
+        if len(tags) >= 5:
+            break
+    unique, seen = [], set()
+    for tag in tags:
+        key = tag.casefold()
+        if tag.startswith("#") and key not in seen:
+            unique.append(tag)
+            seen.add(key)
+    return " ".join(unique[:5])
+def score_news(channel, title, summary):
+    text = (title + " " + summary).lower()
+    if channel == "gaming":
+        if GAME_EXCLUDE.search(text):
+            return 0
+        has_studio = bool(GAME_STUDIOS.search(text))
+        has_franchise = bool(GAME_FRANCHISES.search(text))
+        has_major_event = bool(GAME_MAJOR_EVENT.search(text))
+        if not (GAME_INCLUDE.search(text) or has_studio or has_franchise) or not has_major_event:
+            return 0
+        score = 34
+        if has_studio: score += 30
+        if has_franchise: score += 32
+        if has_major_event:
+            score += 18
+        if re.search(r"\b(new game|sequel|remake|remaster)\b", text, re.I):
+            score += 12
+        if re.search(r"\b(trailer|gameplay reveal|teaser)\b", text, re.I):
+            score += 10
+        if re.search(r"\b(release date|launch date)\b", text, re.I):
+            score += 8
+        if re.search(r"\b(shut down|shutdown|acquisition|layoffs?|delayed|cancell?ed)\b|закры|увольнен|перенес|отмен", text, re.I):
+            score += 12
+        if re.search(r"rumou?r|reportedly|allegedly|leak\b|unconfirmed|слух|утечк|неподтвержден", text, re.I):
+            score -= 20
+        if len(title) < 18: score -= 8
+        return max(0, min(100, score))
+    if channel == "anime":
+        if ANIME_EXCLUDE.search(text) or not ANIME_INCLUDE.search(text) or not ANIME_STRONG.search(title + " " + summary):
+            return 0
+        score = 45
+        weights = [
+            (r"officially announced|announces|announcement|announc\w*", 25),
+            (r"release date|premiere date|airs on|premieres|premier\w*", 22),
+            (r"new season|season [2-9]|sequel|gets a tv anime|adaptation", 22),
+            (r"trailer|teaser|pv|key visual|new visual", 14),
+            (r"anime film|anime movie|theatrical film", 15),
+            (r"final chapter|manga returns|resumes serialization", 10),
+        ]
+    else:
+        if GAME_EXCLUDE.search(text) or not GAME_INCLUDE.search(text) or not GAME_STRONG.search(title + " " + summary):
+            return 0
+        score = 38
+        weights = [
+            (r"officially announced|announces|announcement|announc\w*|world premiere", 25),
+            (r"release date|launch date|launches|out now|available now", 22),
+            (r"new game|sequel|remake|remaster|new ip", 20),
+            (r"major update|expansion|dlc|story expansion", 14),
+            (r"trailer|gameplay reveal|teaser|reveal\w*", 13),
+            (r"studio|developer|publisher|acquisition|shut down|shutdown", 8),
+            (r"esports|tournament|championship", 10),
+        ]
+    for pattern, points in weights:
+        if re.search(pattern, text, re.I): score += points
+    if re.search(r"rumou?r|reportedly|allegedly|leak\b|unconfirmed", text, re.I): score -= 18
+    if len(title) < 18: score -= 8
+    return max(0, min(100, score))
+
+def relevant_anime(title, summary):
+    return score_news("anime", title, summary) > 0
+
+def entry_age_hours(entry):
+    parsed = entry.get("published_parsed") or entry.get("updated_parsed")
+    if not parsed:
+        return None
+    try:
+        published = datetime(*parsed[:6], tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - published).total_seconds() / 3600
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+def slug_tag(value):
+    value = plain(value)
+    value = re.sub(r"[^A-Za-zА-Яа-яЁё0-9]", "", value)
+    if not value: return ""
+    if value[0].isdigit(): value = "N" + value
+    return "#" + value[:32]
+
+def extract_tags(channel, original_title, translated_title, special_type=""):
+    title = (original_title or "") + " " + (translated_title or "")
+    text = title.lower()
+    tags = ["#Аниме" if channel == "anime" else "#Игры", "#Новости"]
+    if special_type == "giveaway":
+        tags.extend(["#Раздача", "#БесплатнаяИгра"])
+    elif special_type == "discount":
+        tags.append("#БольшаяСкидка")
+    elif channel == "anime":
+        if re.search(r"\b(manga|manhwa|manhua|comic|chapter|volume|serialization|mangaka)\b|манг|манхв|маньхв", text):
+            tags.append("#Манга")
+        elif re.search(r"\b(film|movie|theatrical|box office)\b|полнометражн|фильм", text):
+            tags.append("#АнимеФильм")
+        elif re.search(r"\b(trailer|teaser|pv|promo|key visual)\b|трейлер|тизер|постер|визуал", text):
+            tags.append("#Трейлер")
+        elif re.search(r"\b(new season|season\s*[2-9]|sequel|anime adaptation)\b|новый сезон|аниме адаптац", text):
+            tags.append("#Анонс")
+        else:
+            tags.append("#Анонс")
+    else:
+        if re.search(r"trailer|teaser|gameplay reveal|трейлер|тизер", text):
+            tags.append("#Трейлер")
+        elif re.search(r"release date|launch|out now|available now|релиз|дата выхода", text):
+            tags.append("#Релиз")
+        elif re.search(r"major update|expansion|dlc|обновлен|дополнени|патч", text):
+            tags.append("#Обновление")
+        elif re.search(r"tournament|championship|esports|киберспорт|турнир", text):
+            tags.append("#Киберспорт")
+        elif re.search(r"announc|reveal|unveil|анонс|представил", text):
+            tags.append("#Анонс")
+    candidates = re.findall(
         r"\\b[A-Z][a-zA-Z]{2,}\\b|\\b[A-Z]{2,}[0-9]*\\b|\\b[A-Za-z]+\\s+\\d{1,4}\\b",
         title
     )
