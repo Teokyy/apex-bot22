@@ -141,11 +141,14 @@ def db():
         id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE NOT NULL, channel TEXT NOT NULL,
         caption TEXT NOT NULL, photo TEXT, score INTEGER NOT NULL DEFAULT 0,
         title TEXT NOT NULL, tags TEXT, source TEXT, published_at TEXT,
-        created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', posted_at TEXT
+        created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', posted_at TEXT,
+        full_text TEXT NOT NULL DEFAULT ''
     )""")
     queue_columns = {row[1] for row in conn.execute("PRAGMA table_info(queue)").fetchall()}
     if "posted_at" not in queue_columns:
         conn.execute("ALTER TABLE queue ADD COLUMN posted_at TEXT")
+    if "full_text" not in queue_columns:
+        conn.execute("ALTER TABLE queue ADD COLUMN full_text TEXT NOT NULL DEFAULT ''")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_queue_pending ON queue(status, score DESC, created_at ASC)")
     conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     conn.execute("""CREATE TABLE IF NOT EXISTS genre_digest_history (
@@ -401,22 +404,42 @@ async def send_long_text(bot, channel, text_value):
         await bot.send_message(channel, chunk, disable_web_page_preview=True)
 
 
-async def publish_editorial(bot, channel, caption, photo=None, session=None):
-    """Publish each story as one Telegram post. Never split a photo and its caption."""
+async def publish_editorial(bot, channel, caption, photo=None, session=None, full_text=""):
+    """Publish the image card followed by the full article in a native Telegram spoiler."""
     if photo:
         try:
-            # Telegram photo captions are limited to 1024 characters.
-            # format_caption creates a compact, spoiler-enabled caption within that limit.
             if len(caption) <= 1024:
                 await bot.send_photo(channel, photo=photo, caption=caption)
-                return
-            log.warning("Caption exceeds Telegram photo limit (%d); trimming optional details", len(caption))
-            caption = caption[:980].rsplit(" ", 1)[0] + "…"
-            await bot.send_photo(channel, photo=photo, caption=caption)
-            return
+            else:
+                log.warning("Caption exceeds Telegram photo limit (%d); trimming optional details", len(caption))
+                caption = caption[:980].rsplit(" ", 1)[0] + "…"
+                await bot.send_photo(channel, photo=photo, caption=caption)
         except Exception:
             log.warning("Source image unavailable; publishing text-only", exc_info=True)
-    await send_long_text(bot, channel, caption)
+            await send_long_text(bot, channel, caption)
+    else:
+        await send_long_text(bot, channel, caption)
+
+    article = plain(full_text)
+    if len(article) > 160:
+        remaining = html.escape(article)
+        parts = []
+        while remaining:
+            if len(remaining) <= 3500:
+                parts.append(remaining)
+                break
+            cut = remaining.rfind("\n\n", 0, 3500)
+            if cut < 1200:
+                cut = remaining.rfind(". ", 0, 3500)
+                if cut > 0:
+                    cut += 1
+            if cut < 1200:
+                cut = 3500
+            parts.append(remaining[:cut].rstrip())
+            remaining = remaining[cut:].lstrip()
+        for index, part in enumerate(parts, 1):
+            heading = "<b>📖 Полный материал</b>" if index == 1 else f"<b>📖 Продолжение {index}/{len(parts)}</b>"
+            await bot.send_message(channel, f"{heading}\n\n<tg-spoiler>{part}</tg-spoiler>", disable_web_page_preview=True)
 
 def score_news(channel, title, summary):
     text = (title + " " + summary).lower()
@@ -1136,9 +1159,9 @@ async def collect_channel(session, key):
                 parsed_date = entry.get("published_parsed") or entry.get("updated_parsed")
                 published = datetime(*parsed_date[:6], tzinfo=timezone.utc).isoformat() if parsed_date else ""
                 conn.execute("""INSERT OR IGNORE INTO queue
-                    (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status)
-                    VALUES (?,?,?,?,?,?,?,?,?,?, 'pending')""",
-                    (link, key, caption, photo, score, title, extract_tags(key, original_title, title), source, published, datetime.now(timezone.utc).isoformat()))
+                    (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status,full_text)
+                    VALUES (?,?,?,?,?,?,?,?,?,?, 'pending', ?)""",
+                    (link, key, caption, photo, score, title, extract_tags(key, original_title, title), source, published, datetime.now(timezone.utc).isoformat(), summary))
                 if conn.total_changes: added += 1
                 conn.commit()
             except Exception:
@@ -1506,7 +1529,7 @@ async def publish_one(bot, session):
         last = setting(conn, "last_post_at", "")
         # Emergency items (top-500 anime) bypass the ordinary two-minute cooldown.
         urgent_row = conn.execute(
-            "SELECT id,url,channel,caption,photo,title FROM queue "
+            "SELECT id,url,channel,caption,photo,title,full_text FROM queue "
             "WHERE status='pending' AND score>=200 AND (published_at='' OR published_at IS NULL OR published_at>=?) "
             "ORDER BY score DESC, created_at ASC LIMIT 1",
             ((now - timedelta(hours=48)).isoformat(),)
@@ -1528,12 +1551,12 @@ async def publish_one(bot, session):
             row = None
             for key in order:
                 if PAUSED[key]: continue
-                row = conn.execute("SELECT id,url,channel,caption,photo,title FROM queue WHERE status='pending' AND channel=? AND (published_at='' OR published_at IS NULL OR published_at>=?) ORDER BY score DESC, created_at ASC LIMIT 1", (key, (now - timedelta(hours=48)).isoformat())).fetchone()
+                row = conn.execute("SELECT id,url,channel,caption,photo,title,full_text FROM queue WHERE status='pending' AND channel=? AND (published_at='' OR published_at IS NULL OR published_at>=?) ORDER BY score DESC, created_at ASC LIMIT 1", (key, (now - timedelta(hours=48)).isoformat())).fetchone()
                 conn.execute("UPDATE queue SET status='expired' WHERE channel=? AND status='pending' AND published_at<>'' AND published_at IS NOT NULL AND published_at<?", (key, (now - timedelta(hours=48)).isoformat()))
                 conn.commit()
                 if row: break
         if not row: return
-        item_id, url, key, caption, photo, title = row
+        item_id, url, key, caption, photo, title, full_text = row
         compacted = compact_legacy_caption(key, caption, title, url)
         if compacted != caption:
             caption = compacted
@@ -1546,7 +1569,7 @@ async def publish_one(bot, session):
             log.info("Suppressed duplicate editorial event: %s", title)
             return
         try:
-            await publish_editorial(bot, CHANNELS[key], caption, photo=photo, session=session)
+            await publish_editorial(bot, CHANNELS[key], caption, photo=photo, session=session, full_text=full_text)
         except Exception:
             log.exception("Publish failed: %s", url)
             return
