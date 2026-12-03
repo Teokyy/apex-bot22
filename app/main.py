@@ -538,6 +538,12 @@ def score_news(channel, title, summary):
         if has_franchise: score += 32
         if has_major_event:
             score += 18
+        if re.search(r"\\b(new game|sequel|remake|remaster)\\b", text, re.I):
+            score += 12
+        if re.search(r"\\b(trailer|gameplay reveal|teaser)\\b", text, re.I):
+            score += 10
+        if re.search(r"\\b(release date|launch date)\\b", text, re.I):
+            score += 8
         if re.search(r"\b(shut down|shutdown|acquisition|layoffs?|delayed|cancell?ed)\b|закры|увольнен|перенес|отмен", text, re.I):
             score += 12
         if re.search(r"rumou?r|reportedly|allegedly|leak\b|unconfirmed|слух|утечк|неподтвержден", text, re.I):
@@ -626,11 +632,13 @@ def extract_tags(channel, original_title, translated_title, special_type=""):
         elif re.search(r"announc|reveal|unveil|анонс|представил", text):
             tags.append("#Анонс")
     candidates = re.findall(
-        r"[«“\"']([^»”\"']{2,48})[»”\"']|\b(?:[A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+){0,3}|[A-Z]{2,}[0-9]*|[A-Za-z]+\s*\d{1,4})\b",
+        r"\\b[A-Z][a-zA-Z]{2,}\\b|\\b[A-Z]{2,}[0-9]*\\b|\\b[A-Za-z]+\\s+\\d{1,4}\\b",
         title
     )
+    ignored = {"the", "this", "new", "officially", "announced", "season", "chapter", "trailer", "release", "second", "first"}
     for candidate in candidates:
-        candidate = candidate[0] if isinstance(candidate, tuple) else candidate
+        if candidate.casefold() in ignored:
+            continue
         tag = slug_tag(candidate)
         if tag and tag.casefold() not in {x.casefold() for x in tags} and tag.casefold() not in {
             "#the", "#this", "#new", "#official", "#anime", "#game", "#games",
