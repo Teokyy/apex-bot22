@@ -272,8 +272,28 @@ class ArticleTextParser(HTMLParser):
             self.current.append(data.strip())
 
 
-async def fetch_article_text(session, link):
-    """Read the actual article body; return empty when the page is blocked or only boilerplate."""
+PROMO_TEXT = re.compile(
+    r"subscribe|newsletter|email address|enter your email|sign up|sign-up|"
+    r"latest news.*inbox|weekly newsletter|turn off.*any time|you can unsubscribe|"
+    r"read more stories|deals on gaming|gaming equipment|shopping deals|"
+    r"earn badges|join our club|fast access|подпис.*рассыл|введите.*почт|"
+    r"получайте последние новости|скид.*оборудован|вступите в клуб",
+    re.I,
+)
+
+def article_text_matches_title(title, text_value):
+    title_words = {
+        word for word in re.findall(r"[a-zа-яё0-9]{3,}", plain(title).casefold())
+        if word not in {"the", "and", "for", "with", "from", "this", "that", "game", "anime"}
+    }
+    body_words = set(re.findall(r"[a-zа-яё0-9]{3,}", plain(text_value).casefold()))
+    if not title_words:
+        return len(text_value) >= 450
+    overlap = len(title_words & body_words)
+    return overlap >= 2 or (len(title_words) == 1 and overlap == 1)
+
+async def fetch_article_text(session, link, title=""):
+    """Read relevant article paragraphs only; reject newsletter, ad and unrelated page text."""
     try:
         async with session.get(link, headers=HEADERS, timeout=HTTP_TIMEOUT, allow_redirects=True) as response:
             if response.status >= 400:
@@ -281,14 +301,17 @@ async def fetch_article_text(session, link):
             page = await response.text(errors="ignore")
         parser = ArticleTextParser()
         parser.feed(page)
-        paragraphs = parser.parts
-        # Prefer a substantial article/main body; otherwise keep only a few useful long paragraphs.
+        paragraphs = [
+            paragraph for paragraph in parser.parts
+            if not PROMO_TEXT.search(paragraph)
+            and not re.search(r"cookie preferences|privacy policy|terms of use|all rights reserved", paragraph, re.I)
+        ]
         text_value = "\n\n".join(paragraphs)
-        if len(text_value) < 450:
+        if len(text_value) < 450 or not article_text_matches_title(title, text_value):
             return ""
         return text_value[:7000]
     except Exception:
-        log.debug("Could not extract article body: %s", link, exc_info=True)
+        log.debug("Could not extract relevant article body: %s", link, exc_info=True)
         return ""
 
 
@@ -887,9 +910,14 @@ async def collect_channel(session, key):
     added = 0
     try:
         candidates = []
-        for source, feed_url in FEEDS[key]:
+        async def load_source(source, feed_url):
             try:
-                feed = await asyncio.to_thread(feedparser.parse, feed_url)
+                timeout = aiohttp.ClientTimeout(total=12, connect=5)
+                async with session.get(feed_url, headers=HEADERS, timeout=timeout) as response:
+                    response.raise_for_status()
+                    raw = await response.read()
+                feed = await asyncio.to_thread(feedparser.parse, raw)
+                found = []
                 for entry in list(feed.entries)[:MAX_PER_FEED]:
                     link = clean(entry.get("link", ""))
                     if not link or conn.execute("SELECT 1 FROM seen WHERE url=?", (link,)).fetchone():
@@ -902,12 +930,16 @@ async def collect_channel(session, key):
                     summary = plain(entry.get("summary") or entry.get("description"))
                     score = score_news(key, title, summary)
                     if score:
-                        candidates.append((score, source, entry, link, title, summary))
+                        found.append((score, source, entry, link, title, summary))
                     else:
                         conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
-                conn.commit()
+                return found
             except Exception:
-                log.exception("RSS source failed: %s", source)
+                log.warning("RSS source failed: %s", source, exc_info=True)
+                return []
+        batches = await asyncio.gather(*(load_source(source, feed_url) for source, feed_url in FEEDS[key]))
+        candidates = [item for batch in batches for item in batch]
+        conn.commit()
         # Highest-value stories first; close scores retain newest-first ordering.
         candidates.sort(key=lambda item: (item[0], getattr(item[2], "published_parsed", None) or (0,)*9), reverse=True)
         for score, source, entry, link, original_title, original_summary in candidates:
@@ -917,7 +949,7 @@ async def collect_channel(session, key):
                 # before drafting so the post contains the actual reporting and context.
                 article_body = ""
                 if len(plain(original_summary)) < 1100:
-                    article_body = await fetch_article_text(session, link)
+                    article_body = await fetch_article_text(session, link, original_title)
                 source_text = article_body if len(article_body) > len(plain(original_summary)) else original_summary
                 if len(plain(source_text)) < 220:
                     log.info("Skip thin article teaser (%s): %s", key, link)
@@ -1575,7 +1607,7 @@ async def _rubric_rss_item(session, pattern, channel_key="anime"):
     _, source, entry, title, summary, link = candidates[0]
     # The RSS teaser is not the article: retrieve the source page before drafting.
     if len(plain(summary)) < 1100:
-        body = await fetch_article_text(session, link)
+        body = await fetch_article_text(session, link, title)
         if len(body) > len(plain(summary)):
             summary = body
     if len(plain(summary)) < 220:
