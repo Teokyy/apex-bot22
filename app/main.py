@@ -217,40 +217,58 @@ def image_url(entry):
     return None
 
 class ArticleTextParser(HTMLParser):
-    """Extract readable article paragraphs while ignoring navigation and boilerplate."""
+    """Extract paragraphs only from the actual article/main body, excluding page chrome and ads."""
     SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "header", "aside", "form"}
+    SKIP_CLASS = re.compile(
+        r"cookie|consent|newsletter|subscribe|advert|social|related|breadcrumb|menu|"
+        r"promo|sponsor|sidebar|recommend|popular|signup|sign-up|email|widget|footer|header",
+        re.I,
+    )
+    VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+
     def __init__(self):
         super().__init__(convert_charrefs=True)
+        self.stack = []
         self.skip_depth = 0
         self.article_depth = 0
         self.parts = []
         self.current = []
+        self.current_tag = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         classes = (attrs.get("class", "") + " " + attrs.get("id", "")).lower()
-        if tag in self.SKIP_TAGS or re.search(r"cookie|consent|newsletter|subscribe|advert|social|related|breadcrumb|menu", classes):
+        skip = tag in self.SKIP_TAGS or bool(self.SKIP_CLASS.search(classes))
+        is_article = tag in ("article", "main")
+        if tag not in self.VOID_TAGS:
+            self.stack.append((tag, skip, is_article))
+        if skip:
             self.skip_depth += 1
-            return
-        if tag in ("article", "main"):
+        if is_article:
             self.article_depth += 1
-        if not self.skip_depth and tag in ("p", "h1", "h2", "h3", "li", "blockquote"):
+        if self.article_depth and not self.skip_depth and tag in ("p", "h1", "h2", "h3", "li", "blockquote"):
             self.current = []
+            self.current_tag = tag
 
     def handle_endtag(self, tag):
-        if tag in self.SKIP_TAGS:
-            self.skip_depth = max(0, self.skip_depth - 1)
-            return
-        if tag in ("article", "main"):
-            self.article_depth = max(0, self.article_depth - 1)
-        if not self.skip_depth and tag in ("p", "h1", "h2", "h3", "li", "blockquote"):
+        match_index = next((i for i in range(len(self.stack) - 1, -1, -1) if self.stack[i][0] == tag), None)
+        if match_index is not None:
+            closing = self.stack[match_index:]
+            self.stack = self.stack[:match_index]
+            for _tag, was_skip, was_article in reversed(closing):
+                if was_skip:
+                    self.skip_depth = max(0, self.skip_depth - 1)
+                if was_article:
+                    self.article_depth = max(0, self.article_depth - 1)
+        if tag in ("p", "h1", "h2", "h3", "li", "blockquote") and self.current_tag == tag:
             value = re.sub(r"\s+", " ", " ".join(self.current)).strip()
             if len(value) >= 45:
                 self.parts.append(value)
             self.current = []
+            self.current_tag = None
 
     def handle_data(self, data):
-        if not self.skip_depth and data.strip():
+        if self.article_depth and not self.skip_depth and self.current_tag and data.strip():
             self.current.append(data.strip())
 
 
@@ -291,8 +309,8 @@ async def page_image(session, link):
 
 DISCORD_INVITE = "https://discord.gg/7jmdjDprM"
 DISCORD_FOOTER = (
-    "\\n\\n━━━━━━━━━━━━━━\\n"
-    "💬 <b>Наше сообщество в Discord</b>\\n"
+    "\n\n━━━━━━━━━━━━━━\n"
+    "💬 <b>Наше сообщество в Discord</b>\n"
     '<a href="https://discord.gg/7jmdjDprM">Присоединяйся к нам · Discord</a>'
 )
 
@@ -1726,11 +1744,11 @@ async def publish_all_rubrics(message):
                     item = await _rubric_rss_item(session, pattern, channel_key="gaming")
                     if item:
                         source, entry, title, summary, link = item
-                        body = (f"🎮 <b>{html.escape(heading.upper())}</b>\\n\\n"
-                                f"<b>{html.escape(title[:220])}</b>\\n\\n"
-                                f"{html.escape(summary[:1000] or 'Подробности события — в первоисточнике.')}\\n\\n"
-                                f'<a href="{html.escape(link, quote=True)}">Читать первоисточник</a>\\n'
-                                f"<i>Источник: {html.escape(source)}</i>\\n#GameMuds")
+                        body = (f"🎮 <b>{html.escape(heading.upper())}</b>\n\n"
+                                f"<b>{html.escape(title[:220])}</b>\n\n"
+                                f"{html.escape(summary[:1000] or 'Подробности события — в первоисточнике.')}\n\n"
+                                f'<a href="{html.escape(link, quote=True)}">Читать первоисточник</a>\n'
+                                f"<i>Источник: {html.escape(source)}</i>\n#GameMuds")
                         jobs.append((rubric, "gaming", body, image_url(entry)))
                     else:
                         report.append(heading + " — пропуск: свежего подтверждённого материала не найдено.")
@@ -1752,7 +1770,7 @@ async def publish_all_rubrics(message):
                     finally:
                         conn.close()
                     if row:
-                        jobs.append((rubric, "gaming", "🆓 <b>БЕСПЛАТНО И ВЫГОДНО</b>\\n\\n" + row[0], row[1]))
+                        jobs.append((rubric, "gaming", "🆓 <b>БЕСПЛАТНО И ВЫГОДНО</b>\n\n" + row[0], row[1]))
                     else:
                         report.append("Бесплатно и выгодно — пропуск: активной раздачи или подходящей скидки не найдено.")
                 except Exception as exc:
