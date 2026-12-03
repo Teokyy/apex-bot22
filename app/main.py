@@ -816,41 +816,48 @@ async def steam_game_info(session, original_title, original_summary):
         return ""
 
 def editorial_summary(summary, channel):
-    """Turn translated source text into a short, scannable mobile-first brief."""
+    """Format source material as a compact, scannable Telegram editorial card."""
     value = plain(summary)
-    value = re.sub(r"[ \t]+", " ", value)
-    value = re.sub(r"\n{3,}", "\n\n", value).strip()
+    value = re.sub(r"\s+", " ", value).strip()
     if not value:
-        return "Подробности — в оригинальном материале."
+        return "<i>Подробности — в первоисточнике.</i>"
 
-    # Translation providers often flatten source paragraphs. Rebuild readable
-    # paragraph breaks from sentence boundaries, without adding unsupported facts.
-    sentences = re.split(r"(?<=[.!?…])\s+(?=[А-ЯA-Z0-9«\"'])", value)
-    sentences = [sentence.strip() for sentence in sentences if sentence.strip()]
+    # Split on sentence endings even when the next sentence begins with a quote,
+    # digit, or lowercase letter after translation.
+    sentences = re.split(r"(?<=[.!?…])\s+", value)
+    sentences = [s.strip(" \t\r\n•·—-") for s in sentences if s.strip(" \t\r\n•·—-")]
     if not sentences:
         sentences = [value]
-    # News posts are briefs, not mirrored articles.
+
+    # Never mirror a whole article into Telegram. Keep only the key facts
+    # already present in the source and display each as its own short block.
+    limit = 620 if channel == "gaming" else 720
+    max_sentences = 4
     selected = []
-    total = 0
-    limit = 1050 if channel == "gaming" else 1250
+    used = 0
     for sentence in sentences:
-        if selected and total + len(sentence) > limit:
+        sentence = re.sub(r"\s+", " ", sentence).strip()
+        if len(sentence) > 250:
+            cut = sentence[:247].rsplit(" ", 1)[0].rstrip(" ,;:")
+            sentence = cut + "…"
+        if selected and used + len(sentence) > limit:
             break
         selected.append(sentence)
-        total += len(sentence) + 1
-        if len(selected) >= 7:
+        used += len(sentence) + 2
+        if len(selected) >= max_sentences:
             break
+
     if not selected:
-        selected = [value[:limit].rsplit(" ", 1)[0]]
-    intro = " ".join(selected[:2])
-    details = selected[2:]
-    if not details:
-        return html.escape(intro)
-    paragraphs = [f"<b>Коротко</b>\n{html.escape(intro)}"]
-    # Split the rest into small 1–2 sentence paragraphs for phone screens.
-    for index in range(0, len(details), 2):
-        paragraphs.append(html.escape(" ".join(details[index:index + 2])))
-    return "\n\n".join(paragraphs)
+        selected = [value[:247].rsplit(" ", 1)[0] + "…"]
+
+    if len(selected) == 1:
+        return "<b>🧾 Главное</b>\n" + html.escape(selected[0])
+
+    blocks = ["<b>🧾 Главное</b>", html.escape(selected[0])]
+    if len(selected) > 1:
+        blocks.append("<b>📌 Детали</b>")
+        blocks.extend("• " + html.escape(sentence) for sentence in selected[1:])
+    return "\n\n".join(blocks)
 
 def format_caption(channel, source, title, summary, original_title, link, anime_extra="", trailer_link="", special_type=""):
     if special_type == "giveaway":
@@ -863,9 +870,11 @@ def format_caption(channel, source, title, summary, original_title, link, anime_
     extra = f"\n\n{anime_extra}" if anime_extra else ""
     trailer = f'\n\n🎬 <a href="{html.escape(trailer_link, quote=True)}">Смотреть трейлер</a>' if trailer_link else ""
     readable_summary = editorial_summary(summary, channel)
-    return (f"<b>{category}</b>\n\n<b>{html.escape(title[:180])}</b>\n\n"
+    return (f"<b>{category}</b>\n\n"
+            f"<b>{html.escape(title[:180])}</b>\n\n"
             f"{readable_summary}{extra}{trailer}\n\n"
-            f"{tags}\n<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Читать первоисточник</a>")
+            f"━━━━━━━━━━━━━━\n{tags}\n"
+            f"<i>Источник: {html.escape(source)}</i> · <a href=\"{html.escape(link, quote=True)}\">Первоисточник</a>")
 
 def epic_product_url(game):
     slug = game.get("productSlug") or game.get("urlSlug")
