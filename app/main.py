@@ -1682,12 +1682,12 @@ async def testpost(message):
     for key in targets:
         label, title, lead, details = samples[key]
         body = (
-            f"{label}\\n\\n"
-            f"{title}\\n\\n"
-            f"<b>Коротко</b>\\n{lead}\\n\\n"
-            f"<tg-spoiler>📖 <b>Подробности — нажми, чтобы раскрыть</b>\\n\\n{details}</tg-spoiler>\\n\\n"
-            f"━━━━━━━━━━━━\\n"
-            f"{'#Аниме #ТестОформления' if key == 'anime' else '#Игры #ТестОформления'}\\n"
+            f"{label}\n\n"
+            f"{title}\n\n"
+            f"<b>Коротко</b>\n{lead}\n\n"
+            f"<tg-spoiler>📖 <b>Подробности — нажми, чтобы раскрыть</b>\n\n{details}</tg-spoiler>\n\n"
+            f"━━━━━━━━━━━━\n"
+            f"{'#Аниме #ТестОформления' if key == 'anime' else '#Игры #ТестОформления'}\n"
             f'<a href="https://discord.gg/7jmdjDprM">💬 Наш Discord · присоединяйся к сообществу</a>'
         )
         await message.bot.send_message(
