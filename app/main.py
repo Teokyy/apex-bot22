@@ -203,12 +203,12 @@ async def create_telegraph_article(session, title, channel, full_text, source_ur
     nodes.append({"tag": "hr"})
     # Keep paragraph boundaries; plain() intentionally collapses whitespace and is unsuitable here.
     raw_text = html.unescape(str(full_text or ""))
-    raw_text = re.sub(r"<(script|style)[^>]*>.*?</\\1>", " ", raw_text, flags=re.I | re.S)
-    raw_text = re.sub(r"</(p|div|section|article|h[1-6]|li|blockquote)>", "\\n\\n", raw_text, flags=re.I)
-    raw_text = re.sub(r"<br\\s*/?>", "\\n", raw_text, flags=re.I)
+    raw_text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw_text, flags=re.I | re.S)
+    raw_text = re.sub(r"</(p|div|section|article|h[1-6]|li|blockquote)>", "\n\n", raw_text, flags=re.I)
+    raw_text = re.sub(r"<br\s*/?>", "\n", raw_text, flags=re.I)
     raw_text = re.sub(r"<[^>]+>", " ", raw_text)
     raw_text = html.unescape(raw_text)
-    paragraphs = [re.sub(r"\\s+", " ", p).strip() for p in re.split(r"\\n\\s*\\n|\\n", raw_text) if p.strip()]
+    paragraphs = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\n\s*\n|\n", raw_text) if p.strip()]
     if not paragraphs:
         paragraphs = [plain(full_text)]
     for paragraph in paragraphs:
@@ -494,7 +494,7 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
             title_match = re.search(r"<b>(.*?)</b>", caption, re.S)
             article_title = html.unescape(plain(title_match.group(1))) if title_match else plain(caption)[:120]
             # The first paragraph/sentences are the deck; the complete body remains in Telegraph.
-            deck = re.split(r"(?<=[.!?…])\\s+", plain(article_body), maxsplit=2)[0]
+            deck = re.split(r"(?<=[.!?…])\s+", plain(article_body), maxsplit=2)[0]
             article_url = await create_telegraph_article(
                 session, article_title, "anime" if channel == CHANNELS.get("anime") else "gaming",
                 article_body, source_url=source_url, photo_url=photo or "", subtitle=deck
@@ -505,7 +505,7 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
                 caption = caption.replace("__TELEGRAPH_LINK__", link, 1)
             else:
                 source_marker = "━━━━━━━━━━━━"
-                caption = caption.replace(source_marker, link + "\\n\\n" + source_marker, 1) if source_marker in caption else caption + "\\n\\n" + link
+                caption = caption.replace(source_marker, link + "\n\n" + source_marker, 1) if source_marker in caption else caption + "\n\n" + link
         except Exception:
             log.exception("Telegraph article creation failed; keeping Telegram summary and source link")
     caption = caption.replace("__TELEGRAPH_LINK__", "")
@@ -516,7 +516,7 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
             else:
                 # Preserve the article CTA and navigation; shorten only the editorial excerpt.
                 log.warning("Caption exceeds Telegram photo limit (%d); shortening summary", len(caption))
-                caption = re.sub(r"(?s)(<tg-spoiler>).*?(</tg-spoiler>)", r"\\1Подробности — в полном материале.\\2", caption)
+                caption = re.sub(r"(?s)(<tg-spoiler>).*?(</tg-spoiler>)", r"\1Подробности — в полном материале.\\2", caption)
                 if len(caption) > 1024:
                     caption = caption[:1000].rsplit(" ", 1)[0] + "…"
                 await bot.send_photo(channel, photo=photo, caption=caption)
@@ -1345,7 +1345,7 @@ def editorial_summary(summary, channel, max_chars=470):
     value = plain(summary)
     if not value:
         return "<i>Подробности — в первоисточнике.</i>"
-    sentences = [x.strip() for x in re.split(r"(?<=[.!?…])\\s+", value) if x.strip()]
+    sentences = [x.strip() for x in re.split(r"(?<=[.!?…])\s+", value) if x.strip()]
     if not sentences:
         sentences = [value]
     lead = " ".join(sentences[:2])
@@ -1363,9 +1363,9 @@ def editorial_summary(summary, channel, max_chars=470):
         if cut < hidden_limit // 2:
             cut = hidden_limit - 1
         remaining = remaining[:cut].rstrip(" ,;:") + "…"
-    return (f"<b>Коротко</b>\\n{html.escape(lead)}\\n\\n"
-            f"__TELEGRAPH_LINK__\\n\\n"
-            f"<tg-spoiler>📖 <b>Дополнительные подробности</b>\\n{html.escape(remaining)}</tg-spoiler>")
+    return (f"<b>Коротко</b>\n{html.escape(lead)}\n\n"
+            f"__TELEGRAPH_LINK__\n\n"
+            f"<tg-spoiler>📖 <b>Дополнительные подробности</b>\n{html.escape(remaining)}</tg-spoiler>")
 
 
 def format_caption(channel, source, title, summary, original_title, link, anime_extra="", trailer_link="", special_type=""):
