@@ -13,6 +13,7 @@ from html.parser import HTMLParser
 
 import aiohttp
 import feedparser
+from app.editorial import review_story, MIN_AUTO_PUBLISH_SCORE
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -151,13 +152,27 @@ def db():
         caption TEXT NOT NULL, photo TEXT, score INTEGER NOT NULL DEFAULT 0,
         title TEXT NOT NULL, tags TEXT, source TEXT, published_at TEXT,
         created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', posted_at TEXT,
-        full_text TEXT NOT NULL DEFAULT ''
+        full_text TEXT NOT NULL DEFAULT '',
+        editorial_tier TEXT NOT NULL DEFAULT '',
+        content_type TEXT NOT NULL DEFAULT '',
+        rubric TEXT NOT NULL DEFAULT '',
+        editorial_reason TEXT NOT NULL DEFAULT '',
+        editorial_confidence REAL NOT NULL DEFAULT 0
     )""")
     queue_columns = {row[1] for row in conn.execute("PRAGMA table_info(queue)").fetchall()}
     if "posted_at" not in queue_columns:
         conn.execute("ALTER TABLE queue ADD COLUMN posted_at TEXT")
     if "full_text" not in queue_columns:
         conn.execute("ALTER TABLE queue ADD COLUMN full_text TEXT NOT NULL DEFAULT ''")
+    for column, definition in {
+        "editorial_tier": "TEXT NOT NULL DEFAULT ''",
+        "content_type": "TEXT NOT NULL DEFAULT ''",
+        "rubric": "TEXT NOT NULL DEFAULT ''",
+        "editorial_reason": "TEXT NOT NULL DEFAULT ''",
+        "editorial_confidence": "REAL NOT NULL DEFAULT 0",
+    }.items():
+        if column not in queue_columns:
+            conn.execute(f"ALTER TABLE queue ADD COLUMN {column} {definition}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_queue_pending ON queue(status, score DESC, created_at ASC)")
     conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     conn.execute("""CREATE TABLE IF NOT EXISTS genre_digest_history (
@@ -665,6 +680,18 @@ def score_news(channel, title, summary):
     if re.search(r"rumou?r|reportedly|allegedly|leak\b|unconfirmed", text, re.I): score -= 18
     if len(title) < 18: score -= 8
     return max(0, min(100, score))
+
+def broad_candidate(channel, title, summary):
+    """Wide discovery gate: relevant stories reach the editorial judge beyond old keyword scoring."""
+    text = (str(title or "") + " " + str(summary or "")).casefold()
+    if channel == "anime":
+        return bool(re.search(
+            r"anime|manga|manhwa|manhua|animation|animated series|voice actor|seiyuu|studio|director|animator|mangaka|light novel|アニメ|漫画|声優|制作|監督|аниме|манг|манхв|анимац|сэйю|озвуч|студи|режисс|мультсериал",
+            text, re.I))
+    return bool(re.search(
+        r"game|gaming|videogame|video game|pc game|console|playstation|xbox|nintendo|steam|epic games|developer|publisher|studio|esports|tournament|gpu|graphics card|video card|cpu|processor|chip|semiconductor|nvidia|amd|intel|geforce|radeon|ryzen|rtx|motherboard|gaming pc|pc build|game engine|games industry|игр|гейм|разработчик|издател|студи|киберспорт|турнир|видеокарт|процессор|чип|желез|индустри|движок|консол|платформ|раздач|трейлер|игров",
+        text, re.I))
+
 
 def relevant_anime(title, summary):
     return score_news("anime", title, summary) > 0
@@ -1290,8 +1317,9 @@ async def collect_channel(session, key):
                     title = plain(entry.get("title"))
                     summary = plain(entry.get("summary") or entry.get("description"))
                     score = score_news(key, title, summary)
-                    if score:
-                        found.append((score, source, entry, link, title, summary))
+                    if score or broad_candidate(key, title, summary):
+                        # Broad candidates are not auto-approved; the editorial judge decides their value.
+                        found.append((score or 35, source, entry, link, title, summary))
                     else:
                         conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
                 return found
@@ -1327,7 +1355,30 @@ async def collect_channel(session, key):
                 if len(plain(source_text)) < 220 or not article_text_matches_title(original_title, source_text):
                     log.info("Skip article without substantial title-relevant content (%s): %s", key, link)
                     continue
-                summary = await translate_ru(session, source_text[:5200 if key == "anime" else 5200]) if source_text else ""
+                editorial = await review_story(
+                    session, key, original_title, source_text, source_name=source, heuristic_score=score
+                ) if source_text else None
+                if editorial:
+                    score = editorial["score"]
+                    if score < MIN_AUTO_PUBLISH_SCORE:
+                        log.info(
+                            "Editorial hold/drop (%s, %s/100, %s, confidence %.2f): %s — %s",
+                            editorial["tier"], score, editorial["content_type"],
+                            editorial["confidence"], original_title, editorial["reason"]
+                        )
+                        # Keep a trace of low-priority material for audit, but never auto-publish it.
+                        status = "review" if editorial["tier"] == "C" else "rejected"
+                        conn.execute("""INSERT OR IGNORE INTO queue
+                            (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status,full_text,
+                             editorial_tier,content_type,rubric,editorial_reason,editorial_confidence)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            (link, key, "", image_url(entry), score, original_title, "", source,
+                             "", datetime.now(timezone.utc).isoformat(), status, source_text,
+                             editorial["tier"], editorial["content_type"], editorial["rubric"],
+                             editorial["reason"], editorial["confidence"]))
+                        conn.commit()
+                        continue
+                summary = await translate_ru(session, source_text[:5200]) if source_text else ""
                 anime_extra = await shikimori_recommendation(session, original_title, original_summary) if key == "anime" else ""
                 gaming_extra = await steam_game_info(session, original_title, original_summary) if key == "gaming" else ""
                 # Keep the source title recognizable and add the verified Russian title in brackets.
@@ -1348,10 +1399,16 @@ async def collect_channel(session, key):
                 photo = image_url(entry) or await page_image(session, link)
                 parsed_date = entry.get("published_parsed") or entry.get("updated_parsed")
                 published = datetime(*parsed_date[:6], tzinfo=timezone.utc).isoformat() if parsed_date else ""
+                decision = editorial or {}
                 conn.execute("""INSERT OR IGNORE INTO queue
-                    (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status,full_text)
-                    VALUES (?,?,?,?,?,?,?,?,?,?, 'pending', ?)""",
-                    (link, key, caption, photo, score, title, extract_tags(key, original_title, title), source, published, datetime.now(timezone.utc).isoformat(), summary))
+                    (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status,full_text,
+                     editorial_tier,content_type,rubric,editorial_reason,editorial_confidence)
+                    VALUES (?,?,?,?,?,?,?,?,?,?, 'pending', ?,?,?,?,?,?)""",
+                    (link, key, caption, photo, score, title, extract_tags(key, original_title, title), source,
+                     published, datetime.now(timezone.utc).isoformat(), summary,
+                     decision.get("tier", ""), decision.get("content_type", "news"),
+                     decision.get("rubric", ""), decision.get("reason", ""),
+                     decision.get("confidence", 0.0)))
                 if conn.total_changes: added += 1
                 conn.commit()
             except Exception:
