@@ -445,6 +445,36 @@ async def page_image(session, link):
     return None
 
 
+DISCORD_WEBHOOKS = {
+    "anime": os.getenv("DISCORD_ANIME_WEBHOOK", "").strip(),
+    "gaming": os.getenv("DISCORD_GAMING_WEBHOOK", "").strip(),
+}
+
+async def publish_discord(session, channel_key, caption, photo=None, article_url="", source_url=""):
+    """Mirror an editorial post to its matching Discord channel through a webhook."""
+    webhook = DISCORD_WEBHOOKS.get(channel_key, "")
+    if not webhook:
+        log.info("Discord webhook not configured for %s; skipping mirror", channel_key)
+        return
+    title_match = re.search(r"<b>(.*?)</b>", caption, re.S | re.I)
+    title = html.unescape(plain(title_match.group(1))) if title_match else "Новости"
+    body = caption.replace(title_match.group(0), "", 1) if title_match else caption
+    body = re.sub(r"</?tg-spoiler>", "", body, flags=re.I)
+    body = plain(body)
+    if article_url and article_url not in body:
+        body += "\n\n📖 Полная статья: " + article_url
+    if source_url and source_url not in body:
+        body += "\n🔗 Источник: " + source_url
+    embed = {"title": title[:256], "description": body[:4096], "color": 0x5865F2,
+             "footer": {"text": "NewsMuds · AniMuds" if channel_key == "anime" else "NewsMuds · GameMuds"}}
+    if photo and str(photo).startswith(("https://", "http://")):
+        embed["image"] = {"url": str(photo)}
+    payload = {"embeds": [embed], "allowed_mentions": {"parse": []}}
+    async with session.post(webhook, json=payload, timeout=HTTP_TIMEOUT) as response:
+        if response.status >= 300:
+            detail = (await response.text())[:300]
+            raise RuntimeError(f"Discord webhook returned {response.status}: {detail}")
+    log.info("Mirrored %s post to Discord", channel_key)
 DISCORD_INVITE = "https://discord.gg/7jmdjDprM"
 DISCORD_FOOTER = (
     "\n\n━━━━━━━━━━━━━━\n"
@@ -488,6 +518,7 @@ async def send_long_text(bot, channel, text_value):
 async def publish_editorial(bot, channel, caption, photo=None, session=None, full_text="", source_url=""):
     """Publish a compact Telegram summary with the full article link directly beneath it."""
     article_url = ""
+    channel_key = "anime" if channel == CHANNELS.get("anime") else "gaming"
     article_body = str(full_text or "").strip()
     if session and len(plain(article_body)) > 160:
         try:
@@ -496,7 +527,7 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
             # The first paragraph/sentences are the deck; the complete body remains in Telegraph.
             deck = re.split(r"(?<=[.!?…])\s+", plain(article_body), maxsplit=2)[0]
             article_url = await create_telegraph_article(
-                session, article_title, "anime" if channel == CHANNELS.get("anime") else "gaming",
+                session, article_title, channel_key,
                 article_body, source_url=source_url, photo_url=photo or "", subtitle=deck
             )
             link = f'📖 <a href="{html.escape(article_url, quote=True)}">Читать полный материал</a>'
@@ -526,7 +557,12 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
     else:
         await send_long_text(bot, channel, caption)
 
-    # If Telegraph is unavailable, do not send a misleading truncated 'full article' as a second post.
+    try:
+        await publish_discord(session, channel_key, caption, photo=photo, article_url=article_url, source_url=source_url)
+    except Exception:
+        log.exception("Discord mirror failed for %s; Telegram publication remains successful", channel_key)
+
+    # If Telegraph is unavailable, do not send a misleading truncated full article as a second post.
 
 def score_news(channel, title, summary):
     text = (title + " " + summary).lower()
