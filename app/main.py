@@ -1210,6 +1210,10 @@ def story_event_key(channel, title, summary=""):
             event = "studio"
         elif re.search(r"esports|tournament|championship|киберспорт|турнир|чемпионат", text):
             event = "esports"
+        elif re.search(r"announc|reveals?|unveil|confirmed|in development|development update|first details|new details|анонс|представил|подтвердил|разработк|первые подробност|новые подробност", text, re.I):
+            event = "announcement"
+        elif re.search(r"leak|rumou?r|слух|утечк", text, re.I):
+            event = "rumor"
         else:
             event = ""
         return f"{franchise}|{event}" if event else ""
@@ -1237,7 +1241,10 @@ def same_editorial_event(channel, title_a, summary_a, title_b, summary_b=""):
     a = story_event_key(channel, title_a, summary_a)
     b = story_event_key(channel, title_b, summary_b)
     if channel == "gaming":
-        return bool(a and b and a == b and a.endswith(("|sales", "|legal", "|trailer", "|release", "|delay", "|update", "|studio", "|esports")))
+        return bool(a and b and a == b and a.rsplit("|", 1)[-1] in {
+            "sales", "legal", "trailer", "release", "delay", "update",
+            "studio", "esports", "announcement", "rumor"
+        })
     if not a or not b:
         return False
     sa, sb = set(a.split()), set(b.split())
