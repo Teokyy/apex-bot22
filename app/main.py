@@ -1706,7 +1706,7 @@ async def publish_one(bot, session):
             row = None
             for key in order:
                 if PAUSED[key]: continue
-                row = conn.execute("SELECT id,url,channel,caption,photo,title,full_text FROM queue WHERE status='pending' AND channel=? AND (published_at='' OR published_at IS NULL OR published_at>=?) ORDER BY score DESC, created_at ASC LIMIT 1", (key, (now - timedelta(hours=48)).isoformat())).fetchone()
+                row = conn.execute("SELECT id,url,channel,caption,photo,title,full_text FROM queue WHERE status='pending' AND channel=? AND (published_at='' OR published_at IS NULL OR published_at>=?) ORDER BY CASE WHEN published_at IS NULL OR published_at='' THEN created_at ELSE published_at END DESC, score DESC, created_at DESC LIMIT 1", (key, (now - timedelta(hours=48)).isoformat())).fetchone()
                 conn.execute("UPDATE queue SET status='expired' WHERE channel=? AND status='pending' AND published_at<>'' AND published_at IS NOT NULL AND published_at<?", (key, (now - timedelta(hours=48)).isoformat()))
                 conn.commit()
                 if row: break
@@ -2323,7 +2323,8 @@ async def publish_all_rubrics(message):
 
 
 async def daily_rubric_worker(bot):
-    """Run the full editorial rubric pipeline automatically once per local day."""
+    """Retry unfinished daily rubrics; successful items are protected by rubric_publications."""
+    retry_minutes = max(5, int(os.getenv("DAILY_RUBRICS_RETRY_MINUTES", "15")))
     while True:
         try:
             now = datetime.now(EDITORIAL_TZ)
@@ -2332,13 +2333,24 @@ async def daily_rubric_worker(bot):
                 minute=max(0, min(59, int(os.getenv("DAILY_RUBRICS_MINUTE", "0")))),
                 second=0, microsecond=0
             )
-            date_key = now.date().isoformat()
             conn = db()
             try:
                 last_run = setting(conn, "last_daily_rubrics_attempt", "")
             finally:
                 conn.close()
-            if now >= scheduled and last_run != date_key:
+
+            elapsed = None
+            if last_run:
+                try:
+                    previous = datetime.fromisoformat(last_run)
+                    if previous.tzinfo is None:
+                        previous = previous.replace(tzinfo=EDITORIAL_TZ)
+                    elapsed = (now - previous.astimezone(EDITORIAL_TZ)).total_seconds() / 60
+                except ValueError:
+                    # Migrate the old date-only marker; it must not suppress today's retry.
+                    elapsed = None
+
+            if now >= scheduled and (elapsed is None or elapsed >= retry_minutes):
                 if not ADMINS:
                     log.error("Daily rubrics not started: ADMIN_IDS is empty")
                 else:
@@ -2349,11 +2361,11 @@ async def daily_rubric_worker(bot):
                     async def report_to_admin(text):
                         await bot.send_message(chat_id=admin_id, text=text)
                     message.answer = report_to_admin
-                    log.info("Starting scheduled daily rubrics for %s", date_key)
+                    log.info("Starting/retrying daily rubrics for %s", now.date().isoformat())
                     await publish_all_rubrics(message)
                     conn = db()
                     try:
-                        set_setting(conn, "last_daily_rubrics_attempt", date_key)
+                        set_setting(conn, "last_daily_rubrics_attempt", now.isoformat())
                         conn.commit()
                     finally:
                         conn.close()
