@@ -2684,13 +2684,6 @@ async def daily_rubric_worker(bot):
             finally:
                 conn.close()
             if now >= scheduled and last_run != date_key:
-                conn = db()
-                try:
-                    set_setting(conn, "last_daily_rubrics_attempt", date_key)
-                    conn.commit()
-                finally:
-                    conn.close()
-
                 if not ADMINS:
                     log.error("Daily rubrics not started: ADMIN_IDS is empty")
                 else:
@@ -2703,6 +2696,12 @@ async def daily_rubric_worker(bot):
                     message.answer = report_to_admin
                     log.info("Starting scheduled daily rubrics for %s", date_key)
                     await publish_all_rubrics(message)
+                    conn = db()
+                    try:
+                        set_setting(conn, "last_daily_rubrics_attempt", date_key)
+                        conn.commit()
+                    finally:
+                        conn.close()
             await asyncio.sleep(45)
         except asyncio.CancelledError:
             raise
@@ -2753,14 +2752,12 @@ async def main():
         collectors = asyncio.create_task(collect_worker(session))
         publisher = asyncio.create_task(publisher_worker(bot, session))
         daily_rubrics = asyncio.create_task(daily_rubric_worker(bot))
-        anime_week = asyncio.create_task(anime_week_worker(bot, session))
         try:
             await dispatcher.start_polling(bot)
         finally:
             collectors.cancel()
             publisher.cancel()
             daily_rubrics.cancel()
-            anime_week.cancel()
             await bot.session.close()
             await runner.cleanup()
 
