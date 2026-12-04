@@ -2466,16 +2466,18 @@ async def publish_all_rubrics(message):
             else:
                 report.append("Аниме-календарь — уже опубликовано сегодня.")
 
-            # 2. Weekly airing schedule.
+            # 2. Weekly airing schedule — publish only on Monday.
             rubric = "anime_week"
-            if rubric not in done:
+            if now.weekday() == 0 and rubric not in done:
                 caption = await build_anime_week(session, now, launch_issue=True)
                 if caption:
                     jobs.append((rubric, "anime", caption, None))
                 else:
                     report.append("Аниме-неделя — пропуск: AniList не вернул расписание.")
-            else:
+            elif rubric in done:
                 report.append("Аниме-неделя — уже опубликовано сегодня.")
+            else:
+                report.append("Аниме-неделя — запланирована на понедельник.")
 
             # 3. Studio feature: use a recent source item explicitly mentioning production/studios.
             rubric = "studios"
@@ -2511,9 +2513,9 @@ async def publish_all_rubrics(message):
             else:
                 report.append("Манга-радар — уже опубликовано сегодня.")
 
-            # 5. Weekly ranking from a named, reproducible community source.
+            # 5. Weekly ranking — publish only on Monday.
             rubric = "weekly_ranking"
-            if rubric not in done:
+            if now.weekday() == 0 and rubric not in done:
                 try:
                     caption = await _rubric_ranked_post(session, now)
                     if caption:
@@ -2523,8 +2525,10 @@ async def publish_all_rubrics(message):
                 except Exception as exc:
                     log.warning("Weekly ranking rubric failed", exc_info=True)
                     report.append("Рейтинг недели — ошибка источника: " + str(exc)[:120])
-            else:
+            elif rubric in done:
                 report.append("Рейтинг недели — уже опубликовано сегодня.")
+            else:
+                report.append("Рейтинг недели — запланирован на понедельник.")
 
             # 6. This-day-in-anime: require a verifiable anniversary item; never invent one.
             rubric = "this_day"
@@ -2662,6 +2666,51 @@ async def publish_all_rubrics(message):
         except Exception:
             await message.answer(final_report)
 
+
+async def daily_rubric_worker(bot):
+    """Run the full editorial rubric pipeline automatically once per local day."""
+    while True:
+        try:
+            now = datetime.now(EDITORIAL_TZ)
+            scheduled = now.replace(
+                hour=max(0, min(23, int(os.getenv("DAILY_RUBRICS_HOUR", "9")))),
+                minute=max(0, min(59, int(os.getenv("DAILY_RUBRICS_MINUTE", "0")))),
+                second=0, microsecond=0
+            )
+            date_key = now.date().isoformat()
+            conn = db()
+            try:
+                last_run = setting(conn, "last_daily_rubrics_attempt", "")
+            finally:
+                conn.close()
+            if now >= scheduled and last_run != date_key:
+                conn = db()
+                try:
+                    set_setting(conn, "last_daily_rubrics_attempt", date_key)
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                if not ADMINS:
+                    log.error("Daily rubrics not started: ADMIN_IDS is empty")
+                else:
+                    admin_id = next(iter(ADMINS))
+                    message = type("ScheduledRubricMessage", (), {})()
+                    message.bot = bot
+                    message.from_user = type("ScheduledRubricAdmin", (), {"id": admin_id})()
+                    async def report_to_admin(text):
+                        await bot.send_message(chat_id=admin_id, text=text)
+                    message.answer = report_to_admin
+                    log.info("Starting scheduled daily rubrics for %s", date_key)
+                    await publish_all_rubrics(message)
+            await asyncio.sleep(45)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Daily rubric scheduler failed")
+            await asyncio.sleep(60)
+
+
 async def test_translation(message):
     if not admin(message): return
     sample = "The second season of the anime has been officially announced. A new trailer reveals the October 2027 premiere."
@@ -2703,14 +2752,14 @@ async def main():
     async with aiohttp.ClientSession() as session:
         collectors = asyncio.create_task(collect_worker(session))
         publisher = asyncio.create_task(publisher_worker(bot, session))
-        genre_digest = asyncio.create_task(genre_digest_worker(bot, session))
+        daily_rubrics = asyncio.create_task(daily_rubric_worker(bot))
         anime_week = asyncio.create_task(anime_week_worker(bot, session))
         try:
             await dispatcher.start_polling(bot)
         finally:
             collectors.cancel()
             publisher.cancel()
-            genre_digest.cancel()
+            daily_rubrics.cancel()
             anime_week.cancel()
             await bot.session.close()
             await runner.cleanup()
