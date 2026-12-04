@@ -1878,6 +1878,33 @@ async def queue_command(message):
         await message.answer("\n".join(lines))
     finally: conn.close()
 
+async def editorial_review_queue(message):
+    """Show low-priority C-tier stories held for a human editorial decision."""
+    if not admin(message):
+        return
+    conn = db()
+    try:
+        rows = conn.execute(
+            "SELECT id,channel,score,title,content_type,rubric,editorial_reason,editorial_confidence,url "
+            "FROM queue WHERE status='review' ORDER BY created_at DESC LIMIT 10"
+        ).fetchall()
+        if not rows:
+            await message.answer("Очередь редакторской проверки пуста.")
+            return
+        lines = ["<b>Материалы на редакторской проверке:</b>"]
+        for item_id, channel, score, title, kind, rubric, reason, confidence, url in rows:
+            lines.append(
+                f"\n<b>#{item_id} · {'AniMuds' if channel == 'anime' else 'GameMuds'} · C ({score}/100)</b>\n"
+                f"{html.escape(title[:180])}\n"
+                f"Тип: {html.escape(kind or 'не определён')} · рубрика: {html.escape(rubric or 'не определена')}\n"
+                f"Причина: {html.escape(reason or 'нужна проверка')} · уверенность: {confidence:.0%}\n"
+                f'<a href="{html.escape(url, quote=True)}">Источник</a>'
+            )
+        await message.answer("\n".join(lines), disable_web_page_preview=True)
+    finally:
+        conn.close()
+
+
 async def set_post_interval(message):
     global POST_INTERVAL
     if not admin(message): return
@@ -2507,6 +2534,7 @@ async def main():
     dispatcher.message.register(publish_all_rubrics, Command("publishallrubrics"))
     dispatcher.message.register(test_translation, Command("testtranslation"))
     dispatcher.message.register(queue_command, Command("queue"))
+    dispatcher.message.register(editorial_review_queue, Command("review"))
     dispatcher.message.register(set_post_interval, Command("setpostinterval"))
     async with aiohttp.ClientSession() as session:
         collectors = asyncio.create_task(collect_worker(session))
