@@ -173,8 +173,8 @@ async def telegraph_request(session, method, payload):
         return data["result"]
 
 
-async def create_telegraph_article(session, title, channel, full_text, source_url="", photo_url=""):
-    """Create a structured, readable Telegraph article; cache the account token in SQLite."""
+async def create_telegraph_article(session, title, channel, full_text, source_url="", photo_url="", subtitle=""):
+    """Create a readable Telegraph article while preserving paragraphs and complete sentences."""
     conn = db()
     try:
         token = setting(conn, "telegraph_access_token", "")
@@ -196,23 +196,41 @@ async def create_telegraph_article(session, title, channel, full_text, source_ur
             {"tag": "img", "attrs": {"src": photo_url}}
         ]})
     nodes.append({"tag": "p", "attrs": {"class": "caption"}, "children": [
-        {"tag": "strong", "children": ["Редакция NewsMuds · " + ("AniMuds" if channel == "anime" else "GameMuds")]}
+        {"tag": "strong", "children": ["NewsMuds · " + ("AniMuds" if channel == "anime" else "GameMuds")]}
     ]})
-    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", plain(full_text)) if p.strip()]
+    if subtitle:
+        nodes.append({"tag": "p", "children": [{"tag": "em", "children": [plain(subtitle)[:350]]}]})
+    nodes.append({"tag": "hr"})
+    # Keep paragraph boundaries; plain() intentionally collapses whitespace and is unsuitable here.
+    raw_text = html.unescape(str(full_text or ""))
+    raw_text = re.sub(r"<(script|style)[^>]*>.*?</\\1>", " ", raw_text, flags=re.I | re.S)
+    raw_text = re.sub(r"</(p|div|section|article|h[1-6]|li|blockquote)>", "\\n\\n", raw_text, flags=re.I)
+    raw_text = re.sub(r"<br\\s*/?>", "\\n", raw_text, flags=re.I)
+    raw_text = re.sub(r"<[^>]+>", " ", raw_text)
+    raw_text = html.unescape(raw_text)
+    paragraphs = [re.sub(r"\\s+", " ", p).strip() for p in re.split(r"\\n\\s*\\n|\\n", raw_text) if p.strip()]
     if not paragraphs:
         paragraphs = [plain(full_text)]
-    for index, paragraph in enumerate(paragraphs):
-        if len(paragraph) < 90 and index > 0:
-            nodes.append({"tag": "h3", "children": [paragraph[:120]]})
-        else:
-            # Telegraph nodes support paragraph formatting; preserve sentence-level readability.
-            nodes.append({"tag": "p", "children": [paragraph[:4000]]})
+    for paragraph in paragraphs:
+        # Split long blocks on sentence boundaries instead of cutting mid-thought.
+        while len(paragraph) > 1800:
+            cut = max(paragraph.rfind(". ", 0, 1700), paragraph.rfind("! ", 0, 1700), paragraph.rfind("? ", 0, 1700))
+            if cut < 700:
+                cut = paragraph.rfind(" ", 0, 1700)
+            if cut < 1:
+                cut = 1700
+            piece = paragraph[:cut + (1 if paragraph[cut:cut+1] in ".!?" else 0)].strip()
+            if piece:
+                nodes.append({"tag": "p", "children": [piece]})
+            paragraph = paragraph[len(piece):].strip()
+        if paragraph:
+            nodes.append({"tag": "p", "children": [paragraph]})
     if source_url and source_url.startswith("http"):
+        nodes.append({"tag": "hr"})
         nodes.append({"tag": "p", "children": [
             {"tag": "strong", "children": ["Первоисточник: "]},
             {"tag": "a", "attrs": {"href": source_url}, "children": ["открыть оригинальную публикацию"]}
         ]})
-    nodes.append({"tag": "hr"})
     nodes.append({"tag": "p", "children": [
         {"tag": "a", "attrs": {"href": "https://discord.gg/7jmdjDprM"}, "children": ["💬 Discord · присоединиться к сообществу"]}
     ]})
@@ -468,33 +486,42 @@ async def send_long_text(bot, channel, text_value):
 
 
 async def publish_editorial(bot, channel, caption, photo=None, session=None, full_text="", source_url=""):
-    """Publish a formatted Telegram card and attach a Telegraph reading page."""
+    """Publish a compact Telegram summary with the full article link directly beneath it."""
     article_url = ""
-    article_body = plain(full_text) or plain(caption)
-    if session and len(article_body) > 160:
+    article_body = str(full_text or "").strip()
+    if session and len(plain(article_body)) > 160:
         try:
             title_match = re.search(r"<b>(.*?)</b>", caption, re.S)
             article_title = html.unescape(plain(title_match.group(1))) if title_match else plain(caption)[:120]
-            article_source = source_url
-            if not article_source:
-                source_match = re.search(r'<a\s+href=["\'](https?://[^"\']+)["\']', caption, re.I)
-                if source_match and "discord.gg" not in source_match.group(1):
-                    article_source = html.unescape(source_match.group(1))
+            # The first paragraph/sentences are the deck; the complete body remains in Telegraph.
+            deck = re.split(r"(?<=[.!?…])\\s+", plain(article_body), maxsplit=2)[0]
             article_url = await create_telegraph_article(
-                session, article_title, channel, article_body,
-                source_url=article_source, photo_url=photo or ""
+                session, article_title, "anime" if channel == CHANNELS.get("anime") else "gaming",
+                article_body, source_url=source_url, photo_url=photo or "", subtitle=deck
             )
-            link = f'\n\n📖 <a href="{html.escape(article_url, quote=True)}">Читать полный материал</a>'
-            caption = caption.replace(DISCORD_FOOTER, link + DISCORD_FOOTER) if DISCORD_FOOTER in caption else caption + link
+            link = f'📖 <a href="{html.escape(article_url, quote=True)}">Читать полный материал</a>'
+            # Insert the article CTA immediately after the short Telegram summary, before source/Discord links.
+            marker = "</tg-spoiler>"
+            if marker in caption:
+                caption = caption.replace(marker, marker + "\\n\\n" + link, 1)
+            else:
+                source_marker = "━━━━━━━━━━━━"
+                if source_marker in caption:
+                    caption = caption.replace(source_marker, link + "\\n\\n" + source_marker, 1)
+                else:
+                    caption += "\\n\\n" + link
         except Exception:
-            log.exception("Telegraph article creation failed; keeping Telegram full-text fallback")
+            log.exception("Telegraph article creation failed; keeping Telegram summary and source link")
     if photo:
         try:
             if len(caption) <= 1024:
                 await bot.send_photo(channel, photo=photo, caption=caption)
             else:
-                log.warning("Caption exceeds Telegram photo limit (%d); trimming optional details", len(caption))
-                caption = caption[:980].rsplit(" ", 1)[0] + "…"
+                # Preserve the article CTA and navigation; shorten only the editorial excerpt.
+                log.warning("Caption exceeds Telegram photo limit (%d); shortening summary", len(caption))
+                caption = re.sub(r"(?s)(<tg-spoiler>).*?(</tg-spoiler>)", r"\\1Подробности — в полном материале.\\2", caption)
+                if len(caption) > 1024:
+                    caption = caption[:1000].rsplit(" ", 1)[0] + "…"
                 await bot.send_photo(channel, photo=photo, caption=caption)
         except Exception:
             log.warning("Source image unavailable; publishing text-only", exc_info=True)
@@ -502,26 +529,7 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
     else:
         await send_long_text(bot, channel, caption)
 
-    article = plain(full_text)
-    if not article_url and len(article) > 160:
-        remaining = html.escape(article)
-        parts = []
-        while remaining:
-            if len(remaining) <= 3500:
-                parts.append(remaining)
-                break
-            cut = remaining.rfind("\n\n", 0, 3500)
-            if cut < 1200:
-                cut = remaining.rfind(". ", 0, 3500)
-                if cut > 0:
-                    cut += 1
-            if cut < 1200:
-                cut = 3500
-            parts.append(remaining[:cut].rstrip())
-            remaining = remaining[cut:].lstrip()
-        for index, part in enumerate(parts, 1):
-            heading = "<b>📖 Полный материал</b>" if index == 1 else f"<b>📖 Продолжение {index}/{len(parts)}</b>"
-            await bot.send_message(channel, f"{heading}\n\n<tg-spoiler>{part}</tg-spoiler>", disable_web_page_preview=True)
+    # If Telegraph is unavailable, do not send a misleading truncated 'full article' as a second post.
 
 def score_news(channel, title, summary):
     text = (title + " " + summary).lower()
