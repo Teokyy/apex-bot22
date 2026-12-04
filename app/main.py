@@ -450,25 +450,38 @@ DISCORD_WEBHOOKS = {
     "gaming": os.getenv("DISCORD_GAMING_WEBHOOK", "").strip(),
 }
 
-async def publish_discord(session, channel_key, caption, photo=None, article_url="", source_url=""):
-    """Mirror an editorial post to its matching Discord channel through a webhook."""
+async def publish_discord(session, channel_key, caption, photo=None, article_url="", source_url="", full_text=""):
+    """Publish a Discord-native editorial embed, separate from the compact Telegram teaser."""
     webhook = DISCORD_WEBHOOKS.get(channel_key, "")
     if not webhook:
         log.info("Discord webhook not configured for %s; skipping mirror", channel_key)
         return
+
     title_match = re.search(r"<b>(.*?)</b>", caption, re.S | re.I)
     title = html.unescape(plain(title_match.group(1))) if title_match else "Новости"
-    body = caption.replace(title_match.group(0), "", 1) if title_match else caption
-    body = re.sub(r"</?tg-spoiler>", "", body, flags=re.I)
-    body = plain(body)
-    if article_url and article_url not in body:
-        body += "\n\n📖 Полная статья: " + article_url
-    if source_url and source_url not in body:
-        body += "\n🔗 Источник: " + source_url
-    embed = {"title": title[:256], "description": body[:4096], "color": 0x5865F2,
-             "footer": {"text": "NewsMuds · AniMuds" if channel_key == "anime" else "NewsMuds · GameMuds"}}
+    # Discord receives the substantive article text, not Telegram's short teaser/CTA.
+    body_source = full_text or caption
+    body = re.sub(r"</?tg-spoiler>", "", str(body_source), flags=re.I)
+    body = plain(body).strip()
+    body = re.sub(r"\n{3,}", "\n\n", body)
+    if not body:
+        body = "Подробности публикации доступны по ссылкам ниже."
+
+    embed = {
+        "title": title[:256],
+        "description": body[:4096],
+        "color": 0xE85D75 if channel_key == "anime" else 0x5865F2,
+        "footer": {"text": "AniMuds · Новости аниме" if channel_key == "anime" else "GameMuds · Новости игр"},
+    }
     if photo and str(photo).startswith(("https://", "http://")):
         embed["image"] = {"url": str(photo)}
+    fields = []
+    if article_url:
+        fields.append({"name": "Полный материал", "value": f"[Читать на Telegraph]({article_url})", "inline": True})
+    if source_url:
+        fields.append({"name": "Источник", "value": f"[Открыть источник]({source_url})", "inline": True})
+    if fields:
+        embed["fields"] = fields
     payload = {"embeds": [embed], "allowed_mentions": {"parse": []}}
     async with session.post(webhook, json=payload, timeout=HTTP_TIMEOUT) as response:
         if response.status >= 300:
@@ -558,7 +571,7 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
         await send_long_text(bot, channel, caption)
 
     try:
-        await publish_discord(session, channel_key, caption, photo=photo, article_url=article_url, source_url=source_url)
+        await publish_discord(session, channel_key, caption, photo=photo, article_url=article_url, source_url=source_url, full_text=article_body)
     except Exception:
         log.exception("Discord mirror failed for %s; Telegram publication remains successful", channel_key)
 
