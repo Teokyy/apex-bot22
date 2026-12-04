@@ -41,7 +41,7 @@ SHIKIMORI_CACHE = {}
 STEAM_CACHE = {}
 STEAM_RECOMMEND_PERCENT = max(0, min(100, int(os.getenv("STEAM_RECOMMEND_PERCENT", "85"))))
 STEAM_POPULARITY_REVIEW_THRESHOLD = max(1, int(os.getenv("STEAM_POPULARITY_REVIEW_THRESHOLD", "5000")))
-EDITORIAL_TZ = ZoneInfo(os.getenv("TIMEZONE", "Europe/Moscow"))
+EDITORIAL_TZ = ZoneInfo(os.getenv("TIMEZONE", "Asia/Yekaterinburg"))
 GENRE_DIGEST_HOUR = max(0, min(23, int(os.getenv("GENRE_DIGEST_HOUR", "12"))))
 GENRE_DIGEST_MINUTE = max(0, min(59, int(os.getenv("GENRE_DIGEST_MINUTE", "0"))))
 GENRE_DIGEST_MIN_SCORE = float(os.getenv("GENRE_DIGEST_MIN_SCORE", "8.0"))
@@ -1858,7 +1858,8 @@ async def status(message):
             f"AniMuds: {'пауза' if PAUSED['anime'] else 'активен'} · очередь {pending_count(conn,'anime')} · сегодня без лимита\n"
             f"GameMuds: {'пауза' if PAUSED['gaming'] else 'активен'} · очередь {pending_count(conn,'gaming')} · сегодня без лимита\n"
             f"Сбор: раз в {POLL_INTERVAL} мин. · Публикация: раз в {POST_INTERVAL} мин. · Перевод: {'включён' if TRANSLATE else 'выключен'}\n"
-            f"Аниме-подборка: ежедневно в {GENRE_DIGEST_HOUR:02d}:{GENRE_DIGEST_MINUTE:02d} МСК · жанр меняется раз в {GENRE_ROTATION_DAYS} дня"
+            f"ИИ-редактор: {'включён' if editorial_ai_configured() else 'не настроен'} · порог публикации: {MIN_AUTO_PUBLISH_SCORE}/100\n"
+            f"Аниме-подборка: ежедневно в {GENRE_DIGEST_HOUR:02d}:{GENRE_DIGEST_MINUTE:02d} · часовой пояс {EDITORIAL_TZ.key} · жанр меняется раз в {GENRE_ROTATION_DAYS} дня"
         )
     finally: conn.close()
 
