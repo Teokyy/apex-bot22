@@ -115,14 +115,22 @@ FEEDS = {
         ("GamingOnLinux", "https://gamingonlinux.com/article_rss.php"),
         ("Xbox Wire", "https://news.xbox.com/en-us/feed/"),
         ("Game Developer", "https://www.gamedeveloper.com/rss.xml"),
+        # PC hardware, chips, GPUs and practical PC-building coverage
+        ("Tom's Hardware", "https://www.tomshardware.com/feeds/all"),
+        ("TechPowerUp", "https://www.techpowerup.com/rss/news"),
+        ("VideoCardz", "https://videocardz.com/feed"),
+        ("TechSpot", "https://www.techspot.com/backend.xml"),
+        ("Wccftech", "https://wccftech.com/feed/"),
     ],
 }
 ANIME_INCLUDE = re.compile(r"\b(anime|manga|manhwa|manhua|tv anime|anime film|anime movie|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|release date|airs|airing|debut|trailer|teaser|pv\b|promo|new video|cast|staff|visual|key visual|theme song|opening theme|ending theme|final chapter|serialization|serialized|manga creator|hiatus|returns to|resumes|volume \d+|film reveals|movie reveals)\b|announc\w*|adapt\w*|premier\w*|アニメ|漫画|マンガ|放送|公開|発表|制作|第[二三四五六七八九十0-9]+期|予告|キャスト|声優|ビジュアル|主題歌|最終回|連載|休載|再開", re.I)
 ANIME_EXCLUDE = re.compile(r"\b(review|reviews|episode \d+|recap|impressions|figure|figures|merch|merchandise|collaboration cafe|giveaway|sale|discount|ranking|poll|survey|gameplay|video game|mobile game|game launches|cosplay|fan art|fanart|advertisement|sponsored|box set|blu-ray sale|dvd sale|soundtrack release)\b|グッズ|フィギュア|発売|プレゼント|キャンペーン|コラボカフェ|コスプレ|ランキング|アンケート|セール", re.I)
 ANIME_STRONG = re.compile(r"\b(new season|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|gets a tv anime|anime adaptation|adaptation|release date|debut|trailer|teaser|new video|cast|staff|key visual|anime film|anime movie|final chapter|manga returns|resumes serialization)\b|announc\w*|adapt\w*|premier\w*|アニメ|漫画|マンガ|放送|公開|発表|制作|第[二三四五六七八九十0-9]+期|予告|キャスト|声優|ビジュアル|主題歌|最終回|連載|休載|再開", re.I)
-GAME_EXCLUDE = re.compile(r"\b(review|reviews|攻略|guide|walkthrough|cosplay|merch|merchandise|mod roundup|screenshot gallery|opinion|rumou?r roundup|weekly recap|hotfix|minor update|driver update|hardware review|benchmark|coupon)\b", re.I)
-GAME_STRONG = re.compile(r"\b(announc\w*|reveal\w*|unveil\w*|release date|launch\w*|launches|out now|available now|early access|major update|expansion|dlc|trailer|teaser|gameplay reveal|new game|remake|remaster|sequel|world premiere|showcase|acquisition|shut down|shutdown|delayed|layoffs?|cancell?ed|development|production|partnership|esports|tournament|championship|free to keep|free game|giveaway|discount|sale|free weekend)\b|раздач|бесплатн|скидк|распродаж|закрыти|увольнен|анонс|трейлер|перенос|отмен", re.I)
-GAME_INCLUDE = re.compile(r"\b(game|gaming|pc|playstation|xbox|nintendo|steam|epic games|dlc|expansion|esports|tournament|studio|developer|publisher|trailer|release|update|patch|remake|remaster|sequel)\b|игр|студи|разработчик|издател", re.I)
+GAME_OPINION = re.compile(r"\b(opinion|editorial|commentary|my take|what if|why i think|i think|we think|hot take|review|reviews|first impressions|impressions|rumou?r roundup|weekly recap|roundup|top \d+|best of|buying guide|guide|walkthrough)\b|мнение|колонк|автор считает|я считаю|мы считаем|почему я думаю|первые впечатления|обзор|подборка лучших|топ\s*\d+", re.I)
+GAME_EXCLUDE = re.compile(r"\b(hotfix|minor update|driver update|coupon)\b", re.I)
+GAME_HARDWARE = re.compile(r"\b(gpu|graphics card|video card|cpu|processor|chip|chipset|semiconductor|nvidia|amd|intel|qualcomm|arm|radeon|geforce|ryzen|ddr[4-6]|gddr[6-7]|vram|dram|ssd|pcie|motherboard|desktop pc|gaming pc|pc build|cooling|power supply|psu|monitor|oled|rtx\s?\d{3,4}|rx\s?\d{3,4})\b|видеокарт|процессор|чипсет|чип\b|полупроводник|оперативн.{0,12}памят|видеопамят|сборк.{0,12}пк|игров.{0,12}пк|материнск.{0,12}плат|накопител|блок питания|охлажден|монитор", re.I)
+GAME_HARDWARE_EVENT = re.compile(r"\b(launch|launches|announc\w*|unveil\w*|release|released|availability|price|pricing|specs?|specification|production|mass production|shipment|shortage|supply|roadmap|architecture|fabrication|process node|performance|power consumption|recall|discontinue|discontinued|benchmark results)\b|анонс|представил|выпустил|поступил в продаж|цена|стоимост|характеристик|спецификац|производств|поставк|дефицит|дорожа|архитектур|техпроцесс|производительност|энергопотреблен", re.I)
+
 GAME_STUDIOS = re.compile(r"\b(rockstar games?|rockstar north|cd projekt red|cdpr|fromsoftware|from software|naughty dog|santa monica studio|kojima productions|valve|larian studios?|bethesda|id software|capcom|square enix|bandai namco|sucker punch|insomniac games?|remedy entertainment|remedy|obsidian entertainment|blizzard entertainment|respawn entertainment|respawn|supergiant games?|team cherry|mihoyo|hoyoverse|tencent|nintendo|sony interactive|playstation studios|xbox game studios|ubisoft|electronic arts|ea sports|activision|bungie|io interactive|paradox interactive|sega)\b", re.I)
 GAME_FRANCHISES = re.compile(r"\b(gta|grand theft auto|red dead redemption|the witcher|cyberpunk 2077|elden ring|dark souls|bloodborne|sekiro|baldur'?s gate|divinity original sin|half.life|portal|counter.strike|dota 2|the elder scrolls|fallout|doom|wolfenstein|resident evil|silent hill|monster hunter|final fantasy|kingdom hearts|dragon quest|metal gear|death stranding|god of war|the last of us|uncharted|marvel'?s spider.man|marvel'?s iron man|iron man|tony stark|ghost of tsushima|horizon|assassin'?s creed|far cry|watch dogs|mass effect|dragon age|diablo|overwatch|starcraft|world of warcraft|call of duty|battlefield|forza|halo|gears of war|zelda|the legend of zelda|super mario|pokemon|minecraft|fortnite|valorant|league of legends|apex legends|hades|hollow knight|silksong|stardew valley|arc raiders|kingdom come|civilization|total war|persona|yakuza|like a dragon)\b", re.I)
 GAME_MAJOR_EVENT = re.compile(r"\b(announc\w*|reveal\w*|unveil\w*|release date|launch\w*|premiere|out now|available now|early access|major update|expansion|dlc|trailer|teaser|gameplay reveal|new game|remake|remaster|sequel|world premiere|showcase|acquisition|shut down|shutdown|delayed|layoffs?|cancell?ed|development|production|partnership|record.?breaking|million copies|sales milestone|free to keep|free game|giveaway|free weekend)\b|анонс|представил|показал|трейлер|дата выхода|релиз|перенес|отмен|закры|увольнен|продаж|миллион|дополнени|ремейк|ремастер|сиквел|раздач|бесплатн", re.I)
@@ -580,6 +588,20 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
 def score_news(channel, title, summary):
     text = (title + " " + summary).lower()
     if channel == "gaming":
+        # Reject opinion-led headlines; include factual PC hardware and semiconductor news.
+        if GAME_OPINION.search(title) or GAME_EXCLUDE.search(title):
+            return 0
+        if GAME_HARDWARE.search(text):
+            if not GAME_HARDWARE_EVENT.search(text):
+                return 0
+            score = 42
+            if re.search(r"nvidia|amd|intel|qualcomm|geforce|radeon|ryzen|rtx|rx|видеокарт|процессор", text, re.I):
+                score += 12
+            if re.search(r"price|pricing|launch|release|availability|roadmap|production|shortage|цена|поступил в продаж|дефицит|производств|поставк", text, re.I):
+                score += 12
+            if re.search(r"rumou?r|reportedly|allegedly|leak\\b|unconfirmed|слух|утечк|неподтвержден", text, re.I):
+                score -= 18
+            return max(0, min(100, score))
         if GAME_EXCLUDE.search(text):
             return 0
         has_studio = bool(GAME_STUDIOS.search(text))
