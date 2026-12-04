@@ -13,7 +13,7 @@ from html.parser import HTMLParser
 
 import aiohttp
 import feedparser
-from app.editorial import review_story, MIN_AUTO_PUBLISH_SCORE
+from app.editorial import review_story, configured as editorial_ai_configured, MIN_AUTO_PUBLISH_SCORE
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -1317,7 +1317,7 @@ async def collect_channel(session, key):
                     title = plain(entry.get("title"))
                     summary = plain(entry.get("summary") or entry.get("description"))
                     score = score_news(key, title, summary)
-                    if score or broad_candidate(key, title, summary):
+                    if score or (editorial_ai_configured() and broad_candidate(key, title, summary)):
                         # Broad candidates are not auto-approved; the editorial judge decides their value.
                         found.append((score or 35, source, entry, link, title, summary))
                     else:
@@ -1376,6 +1376,7 @@ async def collect_channel(session, key):
                              "", datetime.now(timezone.utc).isoformat(), status, source_text,
                              editorial["tier"], editorial["content_type"], editorial["rubric"],
                              editorial["reason"], editorial["confidence"]))
+                        conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
                         conn.commit()
                         continue
                 summary = await translate_ru(session, source_text[:5200]) if source_text else ""
