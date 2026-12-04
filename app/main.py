@@ -1360,7 +1360,7 @@ async def collect_channel(session, key):
                 ) if source_text else None
                 if editorial:
                     score = editorial["score"]
-                    if score < MIN_AUTO_PUBLISH_SCORE:
+                    if editorial["tier"] in {"C", "D"} or score < MIN_AUTO_PUBLISH_SCORE:
                         log.info(
                             "Editorial hold/drop (%s, %s/100, %s, confidence %.2f): %s — %s",
                             editorial["tier"], score, editorial["content_type"],
