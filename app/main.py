@@ -127,7 +127,7 @@ FEEDS = {
 ANIME_INCLUDE = re.compile(r"\b(anime|manga|manhwa|manhua|tv anime|anime film|anime movie|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|release date|airs|airing|debut|trailer|teaser|pv\b|promo|new video|cast|staff|visual|key visual|theme song|opening theme|ending theme|final chapter|serialization|serialized|manga creator|hiatus|returns to|resumes|volume \d+|film reveals|movie reveals)\b|announc\w*|adapt\w*|premier\w*|アニメ|漫画|マンガ|放送|公開|発表|制作|第[二三四五六七八九十0-9]+期|予告|キャスト|声優|ビジュアル|主題歌|最終回|連載|休載|再開", re.I)
 ANIME_EXCLUDE = re.compile(r"\b(review|reviews|episode \d+|recap|impressions|figure|figures|merch|merchandise|collaboration cafe|giveaway|sale|discount|ranking|poll|survey|gameplay|video game|mobile game|game launches|cosplay|fan art|fanart|advertisement|sponsored|box set|blu-ray sale|dvd sale|soundtrack release)\b|グッズ|フィギュア|発売|プレゼント|キャンペーン|コラボカフェ|コスプレ|ランキング|アンケート|セール", re.I)
 ANIME_STRONG = re.compile(r"\b(new season|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|gets a tv anime|anime adaptation|adaptation|release date|debut|trailer|teaser|new video|cast|staff|key visual|anime film|anime movie|final chapter|manga returns|resumes serialization)\b|announc\w*|adapt\w*|premier\w*|アニメ|漫画|マンガ|放送|公開|発表|制作|第[二三四五六七八九十0-9]+期|予告|キャスト|声優|ビジュアル|主題歌|最終回|連載|休載|再開", re.I)
-GAME_INCLUDE = re.compile(r"\\b(game|gaming|videogame|video game|pc game|console|playstation|xbox|nintendo|steam|epic games|developer|publisher|studio|esports|tournament|gpu|graphics card|video card|cpu|processor|chip|semiconductor|nvidia|amd|intel|geforce|radeon|ryzen|rtx|motherboard|gaming pc|pc build)\\b|игр|гейм|разработчик|издател|студи|киберспорт|турнир|видеокарт|процессор|чип|сборк.{0,10}пк", re.I)
+GAME_INCLUDE = re.compile(r"\b(game|gaming|videogame|video game|pc game|console|playstation|xbox|nintendo|steam|epic games|developer|publisher|studio|esports|tournament|gpu|graphics card|video card|cpu|processor|chip|semiconductor|nvidia|amd|intel|geforce|radeon|ryzen|rtx|motherboard|gaming pc|pc build)\b|игр|гейм|разработчик|издател|студи|киберспорт|турнир|видеокарт|процессор|чип|сборк.{0,10}пк", re.I)
 GAME_OPINION = re.compile(r"\b(opinion|editorial|commentary|my take|what if|why i think|i think|we think|hot take|review|reviews|first impressions|impressions|rumou?r roundup|weekly recap|roundup|top \d+|best of|buying guide|guide|walkthrough)\b|мнение|колонк|автор считает|я считаю|мы считаем|почему я думаю|первые впечатления|обзор|подборка лучших|топ\s*\d+", re.I)
 GAME_EXCLUDE = re.compile(r"\b(hotfix|minor update|driver update|coupon)\b", re.I)
 GAME_HARDWARE = re.compile(r"\b(gpu|graphics card|video card|cpu|processor|chip|chipset|semiconductor|nvidia|amd|intel|qualcomm|arm|radeon|geforce|ryzen|ddr[4-6]|gddr[6-7]|vram|dram|ssd|pcie|motherboard|desktop pc|gaming pc|pc build|cooling|power supply|psu|monitor|oled|rtx\s?\d{3,4}|rx\s?\d{3,4})\b|видеокарт|процессор|чипсет|чип\b|полупроводник|оперативн.{0,12}памят|видеопамят|сборк.{0,12}пк|игров.{0,12}пк|материнск.{0,12}плат|накопител|блок питания|охлажден|монитор", re.I)
@@ -640,9 +640,9 @@ def score_news(channel, title, summary):
             score += 10
         if "release date" in text or "launch date" in text:
             score += 8
-        if re.search(r"\\b(trailer|gameplay reveal|teaser)\\b", text, re.I):
+        if re.search(r"\b(trailer|gameplay reveal|teaser)\b", text, re.I):
             score += 10
-        if re.search(r"\\b(release date|launch date)\\b", text, re.I):
+        if re.search(r"\b(release date|launch date)\b", text, re.I):
             score += 8
         if re.search(r"\b(shut down|shutdown|acquisition|layoffs?|delayed|cancell?ed)\b|закры|увольнен|перенес|отмен", text, re.I):
             score += 12
