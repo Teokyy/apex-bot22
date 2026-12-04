@@ -501,17 +501,14 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
             )
             link = f'📖 <a href="{html.escape(article_url, quote=True)}">Читать полный материал</a>'
             # Insert the article CTA immediately after the short Telegram summary, before source/Discord links.
-            marker = "</tg-spoiler>"
-            if marker in caption:
-                caption = caption.replace(marker, marker + "\\n\\n" + link, 1)
+            if "__TELEGRAPH_LINK__" in caption:
+                caption = caption.replace("__TELEGRAPH_LINK__", link, 1)
             else:
                 source_marker = "━━━━━━━━━━━━"
-                if source_marker in caption:
-                    caption = caption.replace(source_marker, link + "\\n\\n" + source_marker, 1)
-                else:
-                    caption += "\\n\\n" + link
+                caption = caption.replace(source_marker, link + "\\n\\n" + source_marker, 1) if source_marker in caption else caption + "\\n\\n" + link
         except Exception:
             log.exception("Telegraph article creation failed; keeping Telegram summary and source link")
+    caption = caption.replace("__TELEGRAPH_LINK__", "")
     if photo:
         try:
             if len(caption) <= 1024:
@@ -1344,26 +1341,31 @@ async def steam_game_info(session, original_title, original_summary):
         return ""
 
 def editorial_summary(summary, channel, max_chars=470):
-    """Build a readable teaser plus a native Telegram spoiler, within media-caption limits."""
+    """Separate the lead from additional context; reserve a slot for the full article link."""
     value = plain(summary)
     if not value:
         return "<i>Подробности — в первоисточнике.</i>"
-    sentences = [x.strip() for x in re.split(r"(?<=[.!?…])\s+", value) if x.strip()]
+    sentences = [x.strip() for x in re.split(r"(?<=[.!?…])\\s+", value) if x.strip()]
     if not sentences:
         sentences = [value]
-    lead_parts = sentences[:2]
-    lead = " ".join(lead_parts)
-    if len(lead) > 260:
-        lead = lead[:257].rsplit(" ", 1)[0] + "…"
-    remaining = " ".join(sentences[2:])
+    lead = " ".join(sentences[:2])
+    if len(lead) > 250:
+        lead = lead[:247].rsplit(" ", 1)[0] + "…"
+    remaining_sentences = sentences[2:]
+    if remaining_sentences and remaining_sentences[0].casefold() in {x.casefold() for x in sentences[:2]}:
+        remaining_sentences = remaining_sentences[1:]
+    remaining = " ".join(remaining_sentences)
     if not remaining:
-        remaining = "Подробности и дополнительные материалы доступны в первоисточнике."
-    # Telegram's native spoiler hides the extended context until tapped.
+        remaining = "Дополнительные факты, контекст и продолжение — в полном материале."
     hidden_limit = max(120, max_chars - len(lead))
     if len(remaining) > hidden_limit:
-        remaining = remaining[:hidden_limit - 1].rsplit(" ", 1)[0] + "…"
-    return (f"<b>Коротко</b>\n{html.escape(lead)}\n\n"
-            f"<tg-spoiler>📖 <b>Подробности</b>\n{html.escape(remaining)}</tg-spoiler>")
+        cut = remaining.rfind(" ", 0, hidden_limit - 1)
+        if cut < hidden_limit // 2:
+            cut = hidden_limit - 1
+        remaining = remaining[:cut].rstrip(" ,;:") + "…"
+    return (f"<b>Коротко</b>\\n{html.escape(lead)}\\n\\n"
+            f"__TELEGRAPH_LINK__\\n\\n"
+            f"<tg-spoiler>📖 <b>Дополнительные подробности</b>\\n{html.escape(remaining)}</tg-spoiler>")
 
 
 def format_caption(channel, source, title, summary, original_title, link, anime_extra="", trailer_link="", special_type=""):
