@@ -2157,7 +2157,7 @@ async def test_rubrics(message):
 
 RUBRIC_PUBLISH_LOCK = asyncio.Lock()
 
-async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=None):
+async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=None, anniversary_only=False, excluded_links=None):
     """Return one recent, source-backed RSS item; fetch feeds concurrently with hard HTTP timeouts."""
     async def load_feed(source, feed_url):
         try:
@@ -2175,7 +2175,9 @@ async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=Non
                     continue
                 if rubric_key and classify_game_rubric(title, summary) != rubric_key:
                     continue
-                if rubric_key == "this_day" and not is_anniversary_material(title, summary):
+                if anniversary_only and not is_anniversary_material(title, summary):
+                    continue
+                if excluded_links and link in excluded_links:
                     continue
                 age = entry_age_hours(entry)
                 if age is not None and age > 72:
@@ -2192,6 +2194,8 @@ async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=Non
     if not candidates:
         return None
     _, source, entry, title, summary, link = candidates[0]
+    if excluded_links is not None:
+        excluded_links.add(link)
     # The RSS teaser is not the article: retrieve the source page before drafting.
     rss_text = "" if PROMO_TEXT.search(plain(summary)) else plain(summary)
     if not article_text_matches_title(title, rss_text):
@@ -2297,11 +2301,15 @@ async def publish_all_rubrics(message):
             else:
                 report.append("Аниме-неделя — запланирована на понедельник.")
 
+            # Prevent one RSS story from being recycled into multiple editorial rubrics.
+            used_anime_rubric_links = set()
+
             # 3. Studio feature: use a recent source item explicitly mentioning production/studios.
             rubric = "studios"
             if rubric not in done:
                 item = await _rubric_rss_item(session, re.compile(
-                    r"studio|animation studio|production committee|director|animator|production staff|студи|режисс|аниматор|производств", re.I))
+                    r"studio|animation studio|production committee|director|animator|production staff|студи|режисс|аниматор|производств", re.I),
+                    excluded_links=used_anime_rubric_links)
                 if item:
                     source, entry, title, summary, link = item
                     body = (f"🏢 <b>ЗА КАДРОМ СТУДИЙ</b>\n\n<b>{html.escape(title[:220])}</b>\n\n"
@@ -2318,7 +2326,8 @@ async def publish_all_rubrics(message):
             rubric = "manga_radar"
             if rubric not in done:
                 item = await _rubric_rss_item(session, re.compile(
-                    r"manga|manhwa|manhua|chapter|serialization|mangaka|манг|манхв|глава|том|серия", re.I))
+                    r"manga|manhwa|manhua|chapter|serialization|mangaka|манг|манхв|глава|том|серия", re.I),
+                    excluded_links=used_anime_rubric_links)
                 if item:
                     source, entry, title, summary, link = item
                     body = (f"📚 <b>МАНГА-РАДАР</b>\n\n<b>{html.escape(title[:220])}</b>\n\n"
@@ -2352,7 +2361,8 @@ async def publish_all_rubrics(message):
             rubric = "this_day"
             if rubric not in done:
                 item = await _rubric_rss_item(session, re.compile(
-                    r"anniversary|years ago|on this day|announced on|памятн|годовщин|в этот день", re.I))
+                    r"anniversary|years ago|on this day|announced on|памятн|годовщин|в этот день", re.I),
+                    anniversary_only=True, excluded_links=used_anime_rubric_links)
                 if item:
                     source, entry, title, summary, link = item
                     body = (f"⏳ <b>В ЭТОТ ДЕНЬ В АНИМЕ</b>\n\n<b>{html.escape(title[:220])}</b>\n\n"
