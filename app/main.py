@@ -1289,8 +1289,8 @@ async def enqueue_store_item(session, conn, source, title, summary, link, photo,
         return False
     if conn.execute("SELECT 1 FROM queue WHERE url=?", (key,)).fetchone():
         return False
-    translated_title = await translate_ru(session, title) if title and not is_russian(title) else plain(title)
-    translated_summary = await translate_ru(session, summary) if summary and not is_russian(summary) else plain(summary)
+    translated_title = await translate_ru_required(session, title, context="store headline") if title else ""
+    translated_summary = await translate_ru_required(session, summary, context="store description") if summary else ""
     caption = format_caption("gaming", source, translated_title, translated_summary, title, link,
                              special_type=special_type)
     tags = extract_tags("gaming", title, translated_title, special_type=special_type)
@@ -2347,9 +2347,11 @@ async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=Non
             )
             continue
 
-        translated_title = await translate_ru(session, title)
-        translated_summary = await translate_ru(session, article[:3500])
-        if not translated_title or not translated_summary:
+        try:
+            translated_title = await translate_ru_required(session, title, context="rubric headline")
+            translated_summary = await translate_ru_required(session, article[:3500], context="rubric article")
+        except Exception as exc:
+            log.warning("Skip untranslated rubric item (%s): %s", title[:140], str(exc)[:160])
             continue
         if excluded_links is not None:
             excluded_links.add(link)
