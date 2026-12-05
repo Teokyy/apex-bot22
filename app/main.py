@@ -2294,6 +2294,31 @@ async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=Non
             body = ""
         article = body if len(body) > len(rss_text) else rss_text
         if len(article) < 220 or not article_text_matches_title(title, article):
+            log.info("Rubric candidate rejected: insufficient or title-mismatched article (%s)", title[:180])
+            continue
+
+        # Rubric RSS items must pass the same factual editorial gate as the main news feed.
+        # No configured model, non-news content, low confidence, or weak score means skip.
+        try:
+            decision = await review_story(
+                session, channel_key, title, article, source_name=source, heuristic_score=0
+            )
+        except Exception as exc:
+            log.warning("Rubric editorial review failed; skipping candidate %s: %s", link, str(exc)[:180])
+            continue
+        if not decision:
+            log.warning("Rubric candidate skipped: editorial review is not configured (%s)", source)
+            continue
+        if (decision.get("content_type") != "news"
+                or not decision.get("is_factual_news")
+                or int(decision.get("score", 0)) < max(MIN_AUTO_PUBLISH_SCORE, 65)
+                or float(decision.get("confidence", 0.0)) < 0.65):
+            log.info(
+                "Rubric candidate rejected by editorial gate: score=%s type=%s factual=%s confidence=%.2f reason=%s title=%s",
+                decision.get("score"), decision.get("content_type"),
+                decision.get("is_factual_news"), float(decision.get("confidence", 0.0)),
+                decision.get("reason", "")[:220], title[:160]
+            )
             continue
 
         translated_title = await translate_ru(session, title)
