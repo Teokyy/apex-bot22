@@ -1,6 +1,7 @@
 import asyncio
 import difflib
 import html
+import hashlib
 import logging
 import os
 import re
@@ -176,6 +177,10 @@ def db():
             conn.execute(f"ALTER TABLE queue ADD COLUMN {column} {definition}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_queue_pending ON queue(status, score DESC, created_at ASC)")
     conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS discord_mirrors (
+        fingerprint TEXT PRIMARY KEY, channel TEXT NOT NULL, status TEXT NOT NULL,
+        created_at TEXT NOT NULL, sent_at TEXT, error TEXT NOT NULL DEFAULT ''
+    )""")
     conn.execute("""CREATE TABLE IF NOT EXISTS genre_digest_history (
         anime_id INTEGER PRIMARY KEY, genre TEXT NOT NULL, section TEXT NOT NULL,
         published_at TEXT NOT NULL
@@ -518,7 +523,7 @@ DISCORD_WEBHOOKS = {
 }
 
 async def publish_discord(session, channel_key, caption, photo=None, article_url="", source_url="", full_text=""):
-    """Publish a Discord-native editorial embed, separate from the compact Telegram teaser."""
+    """Mirror each editorial item to Discord at most once, even across retries/restarts."""
     webhook = DISCORD_WEBHOOKS.get(channel_key, "")
     if not webhook:
         log.info("Discord webhook not configured for %s; skipping mirror", channel_key)
@@ -526,17 +531,31 @@ async def publish_discord(session, channel_key, caption, photo=None, article_url
 
     title_match = re.search(r"<b>(.*?)</b>", caption, re.S | re.I)
     title = html.unescape(plain(title_match.group(1))) if title_match else "Новости"
-    # Discord receives the substantive article text, not Telegram's short teaser/CTA.
     body_source = full_text or caption
     body = re.sub(r"</?tg-spoiler>", "", str(body_source), flags=re.I)
-    body = plain(body).strip()
-    body = re.sub(r"\n{3,}", "\n\n", body)
-    if not body:
-        body = "Подробности публикации доступны по ссылкам ниже."
+    body = re.sub(r"\s+", " ", plain(body)).strip()
+    identity = source_url or article_url or f"{title}|{body}|{photo or ''}"
+    fingerprint = hashlib.sha256(
+        f"{channel_key}|{identity}|{title}|{body}|{photo or ''}".encode("utf-8")
+    ).hexdigest()
+
+    conn = db()
+    try:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO discord_mirrors(fingerprint,channel,status,created_at) VALUES(?,?,?,?)",
+            (fingerprint, channel_key, "sending", datetime.now(timezone.utc).isoformat())
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            row = conn.execute("SELECT status FROM discord_mirrors WHERE fingerprint=?", (fingerprint,)).fetchone()
+            log.warning("Discord duplicate suppressed (%s, status=%s): %s", channel_key, row[0] if row else "unknown", title[:120])
+            return
+    finally:
+        conn.close()
 
     embed = {
         "title": title[:256],
-        "description": body[:4096],
+        "description": body[:4096] or "Подробности публикации доступны по ссылкам ниже.",
         "color": 0xE85D75 if channel_key == "anime" else 0x5865F2,
         "footer": {"text": "AniMuds · Новости аниме" if channel_key == "anime" else "GameMuds · Новости игр"},
     }
@@ -550,11 +569,32 @@ async def publish_discord(session, channel_key, caption, photo=None, article_url
     if fields:
         embed["fields"] = fields
     payload = {"embeds": [embed], "allowed_mentions": {"parse": []}}
-    async with session.post(webhook, json=payload, timeout=HTTP_TIMEOUT) as response:
-        if response.status >= 300:
-            detail = (await response.text())[:300]
-            raise RuntimeError(f"Discord webhook returned {response.status}: {detail}")
-    log.info("Mirrored %s post to Discord", channel_key)
+    try:
+        async with session.post(webhook, json=payload, timeout=HTTP_TIMEOUT) as response:
+            if response.status >= 300:
+                detail = (await response.text())[:300]
+                raise RuntimeError(f"Discord webhook returned {response.status}: {detail}")
+        conn = db()
+        try:
+            conn.execute(
+                "UPDATE discord_mirrors SET status='sent',sent_at=?,error='' WHERE fingerprint=?",
+                (datetime.now(timezone.utc).isoformat(), fingerprint)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        log.info("Mirrored %s post to Discord", channel_key)
+    except Exception as exc:
+        # A timeout may happen after Discord accepted the message; reserve the key to prevent duplicates.
+        conn = db()
+        try:
+            conn.execute("UPDATE discord_mirrors SET status='uncertain',error=? WHERE fingerprint=?",
+                         (str(exc)[:500], fingerprint))
+            conn.commit()
+        finally:
+            conn.close()
+        raise
+
 DISCORD_INVITE = "https://discord.gg/7jmdjDprM"
 DISCORD_FOOTER = (
     "\n\n━━━━━━━━━━━━━━\n"
@@ -2496,8 +2536,7 @@ async def publish_all_rubrics(message):
 
 
 async def daily_rubric_worker(bot):
-    """Retry unfinished daily rubrics; successful items are protected by rubric_publications."""
-    retry_minutes = max(5, int(os.getenv("DAILY_RUBRICS_RETRY_MINUTES", "15")))
+    """Run the daily rubric batch once per local date; missing sources do not trigger retry loops."""
     while True:
         try:
             now = datetime.now(EDITORIAL_TZ)
@@ -2511,19 +2550,25 @@ async def daily_rubric_worker(bot):
                 last_run = setting(conn, "last_daily_rubrics_attempt", "")
             finally:
                 conn.close()
-
-            elapsed = None
+            last_date = ""
             if last_run:
                 try:
                     previous = datetime.fromisoformat(last_run)
                     if previous.tzinfo is None:
                         previous = previous.replace(tzinfo=EDITORIAL_TZ)
-                    elapsed = (now - previous.astimezone(EDITORIAL_TZ)).total_seconds() / 60
+                    last_date = previous.astimezone(EDITORIAL_TZ).date().isoformat()
                 except ValueError:
-                    # Migrate the old date-only marker; it must not suppress today's retry.
-                    elapsed = None
+                    last_date = last_run[:10] if len(last_run) >= 10 else ""
 
-            if now >= scheduled and (elapsed is None or elapsed >= retry_minutes):
+            if now >= scheduled and last_date != now.date().isoformat():
+                # Persist the attempt BEFORE work starts: exceptions or empty feeds must not
+                # cause this entire batch to be re-run every few minutes.
+                conn = db()
+                try:
+                    set_setting(conn, "last_daily_rubrics_attempt", now.isoformat())
+                    conn.commit()
+                finally:
+                    conn.close()
                 if not ADMINS:
                     log.error("Daily rubrics not started: ADMIN_IDS is empty")
                 else:
@@ -2534,14 +2579,8 @@ async def daily_rubric_worker(bot):
                     async def report_to_admin(text):
                         await bot.send_message(chat_id=admin_id, text=text)
                     message.answer = report_to_admin
-                    log.info("Starting/retrying daily rubrics for %s", now.date().isoformat())
+                    log.info("Starting daily rubrics once for %s", now.date().isoformat())
                     await publish_all_rubrics(message)
-                    conn = db()
-                    try:
-                        set_setting(conn, "last_daily_rubrics_attempt", now.isoformat())
-                        conn.commit()
-                    finally:
-                        conn.close()
             await asyncio.sleep(45)
         except asyncio.CancelledError:
             raise
