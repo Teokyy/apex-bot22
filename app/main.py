@@ -307,7 +307,9 @@ def is_russian(text):
     if not letters:
         return True
     cyr = sum(ch.lower() in "абвгдеёжзийклмнопрстуфхцчшщъыьэюя" for ch in letters)
-    return cyr / len(letters) > 0.35
+    # A small Russian fragment must not make a mostly English paragraph pass.
+    # Require Cyrillic to be the majority of alphabetic characters.
+    return cyr / len(letters) > 0.50
 
 async def google_translate(session, text):
     params = {"client": "gtx", "sl": "auto", "tl": "ru", "dt": "t", "q": text}
