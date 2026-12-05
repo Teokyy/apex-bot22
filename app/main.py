@@ -2293,20 +2293,37 @@ async def publish_all_rubrics(message):
         await message.answer("Публикация рубрик уже выполняется. Дождись итогового отчёта.")
         return
     async with RUBRIC_PUBLISH_LOCK:
-        status_message = await message.answer("Собираю материалы для рубрик. Проверяю источники; затем опубликую всё найденное и пришлю отчёт.")
         now = datetime.now(EDITORIAL_TZ)
         day_key = now.date().isoformat()
+        force = (getattr(message, "text", "") or "").strip().lower().endswith(" force")
         conn = db()
         try:
             conn.execute("""CREATE TABLE IF NOT EXISTS rubric_publications (
                 publish_date TEXT NOT NULL, rubric TEXT NOT NULL, posted_at TEXT NOT NULL,
                 PRIMARY KEY (publish_date, rubric)
             )""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS rubric_batch_runs (
+                run_date TEXT PRIMARY KEY, attempted_at TEXT NOT NULL
+            )""")
+            previous = conn.execute(
+                "SELECT attempted_at FROM rubric_batch_runs WHERE run_date=?", (day_key,)
+            ).fetchone()
+            if previous and not force:
+                await message.answer(
+                    "Пакет рубрик уже запускался сегодня. Повтор заблокирован, чтобы не гонять "
+                    "одни и те же источники. Для осознанного повторного запуска: /publishallrubrics force"
+                )
+                return
+            conn.execute(
+                "INSERT OR REPLACE INTO rubric_batch_runs(run_date, attempted_at) VALUES (?,?)",
+                (day_key, datetime.now(timezone.utc).isoformat())
+            )
             conn.commit()
             done = {row[0] for row in conn.execute(
                 "SELECT rubric FROM rubric_publications WHERE publish_date=?", (day_key,)).fetchall()}
         finally:
             conn.close()
+        status_message = await message.answer("Собираю материалы для рубрик. Проверяю источники; затем опубликую всё найденное и пришлю отчёт.")
 
         report = []
         async with aiohttp.ClientSession() as session:
