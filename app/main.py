@@ -469,15 +469,20 @@ PROMO_TEXT = re.compile(
 )
 
 def article_text_matches_title(title, text_value):
+    """Reject unrelated boilerplate without requiring two exact title tokens."""
     title_words = {
         word for word in re.findall(r"[a-zа-яё0-9]{3,}", plain(title).casefold())
-        if word not in {"the", "and", "for", "with", "from", "this", "that", "game", "anime"}
+        if word not in {"the", "and", "for", "with", "from", "this", "that", "game", "anime",
+                        "new", "official", "announced", "reveals", "revealed", "gets"}
     }
     body_words = set(re.findall(r"[a-zа-яё0-9]{3,}", plain(text_value).casefold()))
     if not title_words:
         return len(text_value) >= 450
     overlap = len(title_words & body_words)
-    return overlap >= 2 or (len(title_words) == 1 and overlap == 1)
+    # Publishers frequently omit the full headline from the article body or use
+    # alternate transliterations. One distinctive matching token is enough;
+    # the separate 220-character minimum still excludes empty teasers.
+    return overlap >= 1
 
 async def fetch_article_text(session, link, title=""):
     """Read relevant article paragraphs only; reject newsletter, ad and unrelated page text."""
