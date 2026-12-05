@@ -624,11 +624,24 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
             if len(caption) <= 1024:
                 await bot.send_photo(channel, photo=photo, caption=caption)
             else:
-                # Preserve the article CTA and navigation; shorten only the editorial excerpt.
-                log.warning("Caption exceeds Telegram photo limit (%d); shortening summary", len(caption))
-                caption = re.sub(r"(?s)(<tg-spoiler>).*?(</tg-spoiler>)", r"\1Подробности — в полном материале.\\2", caption)
+                # Never truncate the Telegraph CTA: Telegram's 1024-char photo caption
+                # limit previously cut the article link off the end of long captions.
+                log.warning("Caption exceeds Telegram photo limit (%d); preserving Telegraph CTA", len(caption))
+                article_cta = re.search(r'<a\\s+href="https?://[^"]+"[^>]*>Читать полный материал</a>', caption)
+                cta_html = article_cta.group(0) if article_cta else ""
+                title_match = re.search(r"<b>.*?</b>", caption, re.S)
+                compact_parts = []
+                if title_match:
+                    compact_parts.append(title_match.group(0))
+                if cta_html:
+                    compact_parts.append("📖 " + cta_html)
+                else:
+                    # If the CTA is missing for any reason, expose the Telegraph URL in logs
+                    # rather than silently pretending the full article is available.
+                    log.error("Telegraph page was created but its CTA could not be found in caption: %s", article_url)
+                caption = "\\n\\n".join(compact_parts) or "Полная версия материала подготовлена."
                 if len(caption) > 1024:
-                    caption = caption[:1000].rsplit(" ", 1)[0] + "…"
+                    caption = caption[:900]
                 await bot.send_photo(channel, photo=photo, caption=caption)
         except Exception:
             log.warning("Source image unavailable; publishing text-only", exc_info=True)
