@@ -7,32 +7,32 @@ import re
 
 _GAME_RULES = {
     "game_releases": re.compile(
-        r"\\b(release date|launch date|releases? on|launches? on|out now|available now|"
-        r"early access|released today|launch date)\\b|дата выхода|дата релиза|вышла сегодня|"
+        r"\b(release date|launch date|releases? on|launches? on|out now|available now|"
+        r"early access|released today|launch date)\b|дата выхода|дата релиза|вышла сегодня|"
         r"вышел сегодня|выходит в ранний доступ|стартовал ранний доступ", re.I),
     "game_updates": re.compile(
-        r"\\b(patch notes?|hotfix|update \\d|version \\d|balance patch|"
-        r"patch is live|update is live|major update)\\b|патч[- ]?ноут|"
-        r"вышел патч|вышло обновление|обновление \\d|исправлени[яй]|"
+        r"\b(patch notes?|hotfix|update \d|version \d|balance patch|"
+        r"patch is live|update is live|major update)\b|патч[- ]?ноут|"
+        r"вышел патч|вышло обновление|обновление \d|исправлени[яй]|"
         r"изменения баланса|список изменений", re.I),
     "esports": re.compile(
-        r"\\b(esports?|tournament|championship|qualifier|grand final|playoffs?|"
-        r"counter[- ]?strike|cs2|valorant|dota 2|league of legends)\\b|"
+        r"\b(esports?|tournament|championship|qualifier|grand final|playoffs?|"
+        r"counter[- ]?strike|cs2|valorant|dota 2|league of legends)\b|"
         r"киберспорт|турнир|чемпионат|квалификац|плей-офф|финал турнира", re.I),
     "game_radar": re.compile(
-        r"\\b(trailer|teaser|gameplay reveal|world premiere|showcase|"
-        r"announced a new game|revealed a new game|remake|remaster|sequel)\\b|"
+        r"\b(trailer|teaser|gameplay reveal|world premiere|showcase|"
+        r"announced a new game|revealed a new game|remake|remaster|sequel)\b|"
         r"трейлер|тизер|показал геймплей|анонсировал игру|представил игру|"
         r"ремейк|ремастер|сиквел", re.I),
     "game_studios": re.compile(
-        r"\\b(studio|developer|publisher|development|production|layoffs?|"
+        r"\b(studio|developer|publisher|development|production|layoffs?|"
         r"acquisition|director|creative director|art director|generative ai|"
-        r"artificial intelligence|staff|employees|union|restructur)\\b|"
+        r"artificial intelligence|staff|employees|union|restructur)\b|"
         r"студи[яи]|разработчик|издател|разработк|производств|увольнен|"
         r"сокращени[ея]|директор игры|искусственн.{0,12}интеллект|нейросет", re.I),
     "gaming_news": re.compile(
-        r"\\b(acquisition|shut down|shutdown|bankruptcy|lawsuit|union|"
-        r"record revenue|sales milestone|industry|generative ai|artificial intelligence)\\b|"
+        r"\b(acquisition|shut down|shutdown|bankruptcy|lawsuit|union|"
+        r"record revenue|sales milestone|industry|generative ai|artificial intelligence)\b|"
         r"поглощени|закрыти[ея] студи|банкротств|судебн.{0,10}иск|"
         r"игров.{0,10}индустри|выручк|искусственн.{0,12}интеллект", re.I),
 }
