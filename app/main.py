@@ -14,7 +14,7 @@ from html.parser import HTMLParser
 import aiohttp
 import feedparser
 from app.editorial import review_story, configured as editorial_ai_configured, MIN_AUTO_PUBLISH_SCORE
-from app.rubrics import classify_game_rubric
+from app.rubrics import classify_game_rubric, is_anniversary_material
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -2175,6 +2175,8 @@ async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=Non
                     continue
                 if rubric_key and classify_game_rubric(title, summary) != rubric_key:
                     continue
+                if rubric_key == "this_day" and not is_anniversary_material(title, summary):
+                    continue
                 age = entry_age_hours(entry)
                 if age is not None and age > 72:
                     continue
@@ -2272,23 +2274,10 @@ async def publish_all_rubrics(message):
             rubric = "anime_calendar"
             if rubric not in done:
                 try:
-                    birthday = now.strftime("%m-%d")
-                    async with session.get("https://shikimori.one/api/people",
-                        params={"birthday": birthday, "limit": 10, "order": "popularity"},
-                        headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
-                        response.raise_for_status()
-                        people = await response.json(content_type=None)
-                    people = [p for p in people if isinstance(p, dict) and (p.get("russian") or p.get("name"))]
-                    if people:
-                        lines = [f"🎂 <b>АНИМЕ-КАЛЕНДАРЬ · {now.strftime('%d.%m')}</b>", "",
-                                 "Сегодня день рождения отмечают персонажи:"]
-                        for p in people[:8]:
-                            name = plain(p.get("russian") or p.get("name"))
-                            lines.append("• <b>" + html.escape(name) + "</b>")
-                        lines += ["", '<a href="https://shikimori.one">Источник: Shikimori</a>', "#АнимеКалендарь"]
-                        jobs.append((rubric, "anime", "\n".join(lines), None))
-                    else:
-                        report.append("Аниме-календарь — пропуск: Shikimori не вернул персонажей на эту дату.")
+                    # Shikimori exposes person/character search, not a public birthday-list
+                    # endpoint. The former /api/people?birthday=... call returns 404;
+                    # do not fabricate a calendar from an unsupported query.
+                    report.append("Аниме-календарь — пропуск: Shikimori не предоставляет публичный список дней рождения по дате; нужен отдельный проверяемый источник.")
                 except Exception as exc:
                     log.warning("Anime calendar rubric failed", exc_info=True)
                     report.append("Аниме-календарь — ошибка источника: " + str(exc)[:120])
