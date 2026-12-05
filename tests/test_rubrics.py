@@ -22,6 +22,16 @@ class GameRubricTests(unittest.TestCase):
     def test_esports_is_separate(self):
         self.assertEqual(classify_game_rubric("CS2 tournament grand final schedule"), "esports")
 
+    def test_game_name_alone_does_not_make_an_esports_story(self):
+        self.assertEqual(classify_game_rubric(
+            "CS2 developer announces new anti-cheat technology"
+        ), "game_studios")
+
+    def test_dlc_word_alone_does_not_make_patch_notes(self):
+        self.assertEqual(classify_game_rubric(
+            "Studio reveals story details for upcoming DLC"
+        ), "game_studios")
+
     def test_new_tv_adaptation_is_not_a_this_day_anniversary(self):
         self.assertFalse(is_anniversary_material(
             "Manga receives a TV anime adaptation announcement",
