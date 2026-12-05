@@ -42,8 +42,8 @@ def classify_game_rubric(title, summary=""):
     text = f"{title or ''} {summary or ''}"
     # A game title or platform name alone is not an esports event.
     esports_event = re.compile(
-        r"\\b(esports?|tournament|championship|qualifier|grand final|playoffs?|"
-        r"major|match(?:day)?|roster|standings|bracket)\\b|"
+        r"\b(esports?|tournament|championship|qualifier|grand final|playoffs?|"
+        r"major|match(?:day)?|roster|standings|bracket)\b|"
         r"киберспорт|турнир|чемпионат|квалификац|плей-офф|финал турнира|состав команды|матч",
         re.I,
     )
