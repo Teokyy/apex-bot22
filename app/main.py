@@ -716,14 +716,20 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
                     compact_parts.append(title_match.group(0))
                 if cta_html:
                     compact_parts.append("📖 " + cta_html)
+                    compact_caption = "\\n\\n".join(compact_parts) or "Полная версия материала подготовлена."
+                    if len(compact_caption) > 1024:
+                        compact_caption = compact_caption[:900]
+                    await bot.send_photo(channel, photo=photo, caption=compact_caption)
                 else:
-                    # If the CTA is missing for any reason, expose the Telegraph URL in logs
-                    # rather than silently pretending the full article is available.
-                    log.error("Telegraph page was created but its CTA could not be found in caption: %s", article_url)
-                caption = "\\n\\n".join(compact_parts) or "Полная версия материала подготовлена."
-                if len(caption) > 1024:
-                    caption = caption[:900]
-                await bot.send_photo(channel, photo=photo, caption=caption)
+                    # Long editorial rubrics (for example the birthday calendar) may not
+                    # have a Telegraph article. Keep the image, then send the ENTIRE caption
+                    # as a text message instead of silently dropping everything but the title.
+                    log.warning("Long photo caption has no Telegraph CTA; sending full text separately")
+                    photo_caption = title_match.group(0) if title_match else "Материал"
+                    await bot.send_photo(channel, photo=photo, caption=photo_caption)
+                    remainder = caption.replace(photo_caption, "", 1).strip()
+                    if remainder:
+                        await send_long_text(bot, channel, remainder)
         except Exception:
             log.warning("Source image unavailable; publishing text-only", exc_info=True)
             await send_long_text(bot, channel, caption)
@@ -1455,7 +1461,7 @@ async def collect_channel(session, key):
                     else:
                         conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
                 return found
-            except Exception:
+            except Exception as exc:
                 log.warning("RSS source failed: %s (%s)", source, str(exc)[:180])
                 return []
         batches = await asyncio.gather(*(load_source(source, feed_url) for source, feed_url in FEEDS[key]))
