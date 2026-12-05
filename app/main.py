@@ -1,6 +1,7 @@
 import asyncio
 import difflib
 import html
+import hashlib
 import logging
 import os
 import re
@@ -13,6 +14,8 @@ from html.parser import HTMLParser
 
 import aiohttp
 import feedparser
+from app.editorial import review_story, configured as editorial_ai_configured, MIN_AUTO_PUBLISH_SCORE
+from app.rubrics import classify_game_rubric, is_anniversary_material
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -40,7 +43,7 @@ SHIKIMORI_CACHE = {}
 STEAM_CACHE = {}
 STEAM_RECOMMEND_PERCENT = max(0, min(100, int(os.getenv("STEAM_RECOMMEND_PERCENT", "85"))))
 STEAM_POPULARITY_REVIEW_THRESHOLD = max(1, int(os.getenv("STEAM_POPULARITY_REVIEW_THRESHOLD", "5000")))
-EDITORIAL_TZ = ZoneInfo(os.getenv("TIMEZONE", "Europe/Moscow"))
+EDITORIAL_TZ = ZoneInfo(os.getenv("TIMEZONE", "Asia/Yekaterinburg"))
 GENRE_DIGEST_HOUR = max(0, min(23, int(os.getenv("GENRE_DIGEST_HOUR", "12"))))
 GENRE_DIGEST_MINUTE = max(0, min(59, int(os.getenv("GENRE_DIGEST_MINUTE", "0"))))
 GENRE_DIGEST_MIN_SCORE = float(os.getenv("GENRE_DIGEST_MIN_SCORE", "8.0"))
@@ -126,7 +129,7 @@ FEEDS = {
 ANIME_INCLUDE = re.compile(r"\b(anime|manga|manhwa|manhua|tv anime|anime film|anime movie|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|release date|airs|airing|debut|trailer|teaser|pv\b|promo|new video|cast|staff|visual|key visual|theme song|opening theme|ending theme|final chapter|serialization|serialized|manga creator|hiatus|returns to|resumes|volume \d+|film reveals|movie reveals)\b|announc\w*|adapt\w*|premier\w*|アニメ|漫画|マンガ|放送|公開|発表|制作|第[二三四五六七八九十0-9]+期|予告|キャスト|声優|ビジュアル|主題歌|最終回|連載|休載|再開", re.I)
 ANIME_EXCLUDE = re.compile(r"\b(review|reviews|episode \d+|recap|impressions|figure|figures|merch|merchandise|collaboration cafe|giveaway|sale|discount|ranking|poll|survey|gameplay|video game|mobile game|game launches|cosplay|fan art|fanart|advertisement|sponsored|box set|blu-ray sale|dvd sale|soundtrack release)\b|グッズ|フィギュア|発売|プレゼント|キャンペーン|コラボカフェ|コスプレ|ランキング|アンケート|セール", re.I)
 ANIME_STRONG = re.compile(r"\b(new season|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|gets a tv anime|anime adaptation|adaptation|release date|debut|trailer|teaser|new video|cast|staff|key visual|anime film|anime movie|final chapter|manga returns|resumes serialization)\b|announc\w*|adapt\w*|premier\w*|アニメ|漫画|マンガ|放送|公開|発表|制作|第[二三四五六七八九十0-9]+期|予告|キャスト|声優|ビジュアル|主題歌|最終回|連載|休載|再開", re.I)
-GAME_INCLUDE = re.compile(r"\\b(game|gaming|videogame|video game|pc game|console|playstation|xbox|nintendo|steam|epic games|developer|publisher|studio|esports|tournament|gpu|graphics card|video card|cpu|processor|chip|semiconductor|nvidia|amd|intel|geforce|radeon|ryzen|rtx|motherboard|gaming pc|pc build)\\b|игр|гейм|разработчик|издател|студи|киберспорт|турнир|видеокарт|процессор|чип|сборк.{0,10}пк", re.I)
+GAME_INCLUDE = re.compile(r"\b(game|gaming|videogame|video game|pc game|console|playstation|xbox|nintendo|steam|epic games|developer|publisher|studio|esports|tournament|gpu|graphics card|video card|cpu|processor|chip|semiconductor|nvidia|amd|intel|geforce|radeon|ryzen|rtx|motherboard|gaming pc|pc build)\b|игр|гейм|разработчик|издател|студи|киберспорт|турнир|видеокарт|процессор|чип|сборк.{0,10}пк", re.I)
 GAME_OPINION = re.compile(r"\b(opinion|editorial|commentary|my take|what if|why i think|i think|we think|hot take|review|reviews|first impressions|impressions|rumou?r roundup|weekly recap|roundup|top \d+|best of|buying guide|guide|walkthrough)\b|мнение|колонк|автор считает|я считаю|мы считаем|почему я думаю|первые впечатления|обзор|подборка лучших|топ\s*\d+", re.I)
 GAME_EXCLUDE = re.compile(r"\b(hotfix|minor update|driver update|coupon)\b", re.I)
 GAME_HARDWARE = re.compile(r"\b(gpu|graphics card|video card|cpu|processor|chip|chipset|semiconductor|nvidia|amd|intel|qualcomm|arm|radeon|geforce|ryzen|ddr[4-6]|gddr[6-7]|vram|dram|ssd|pcie|motherboard|desktop pc|gaming pc|pc build|cooling|power supply|psu|monitor|oled|rtx\s?\d{3,4}|rx\s?\d{3,4})\b|видеокарт|процессор|чипсет|чип\b|полупроводник|оперативн.{0,12}памят|видеопамят|сборк.{0,12}пк|игров.{0,12}пк|материнск.{0,12}плат|накопител|блок питания|охлажден|монитор", re.I)
@@ -151,15 +154,33 @@ def db():
         caption TEXT NOT NULL, photo TEXT, score INTEGER NOT NULL DEFAULT 0,
         title TEXT NOT NULL, tags TEXT, source TEXT, published_at TEXT,
         created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', posted_at TEXT,
-        full_text TEXT NOT NULL DEFAULT ''
+        full_text TEXT NOT NULL DEFAULT '',
+        editorial_tier TEXT NOT NULL DEFAULT '',
+        content_type TEXT NOT NULL DEFAULT '',
+        rubric TEXT NOT NULL DEFAULT '',
+        editorial_reason TEXT NOT NULL DEFAULT '',
+        editorial_confidence REAL NOT NULL DEFAULT 0
     )""")
     queue_columns = {row[1] for row in conn.execute("PRAGMA table_info(queue)").fetchall()}
     if "posted_at" not in queue_columns:
         conn.execute("ALTER TABLE queue ADD COLUMN posted_at TEXT")
     if "full_text" not in queue_columns:
         conn.execute("ALTER TABLE queue ADD COLUMN full_text TEXT NOT NULL DEFAULT ''")
+    for column, definition in {
+        "editorial_tier": "TEXT NOT NULL DEFAULT ''",
+        "content_type": "TEXT NOT NULL DEFAULT ''",
+        "rubric": "TEXT NOT NULL DEFAULT ''",
+        "editorial_reason": "TEXT NOT NULL DEFAULT ''",
+        "editorial_confidence": "REAL NOT NULL DEFAULT 0",
+    }.items():
+        if column not in queue_columns:
+            conn.execute(f"ALTER TABLE queue ADD COLUMN {column} {definition}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_queue_pending ON queue(status, score DESC, created_at ASC)")
     conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS discord_mirrors (
+        fingerprint TEXT PRIMARY KEY, channel TEXT NOT NULL, status TEXT NOT NULL,
+        created_at TEXT NOT NULL, sent_at TEXT, error TEXT NOT NULL DEFAULT ''
+    )""")
     conn.execute("""CREATE TABLE IF NOT EXISTS genre_digest_history (
         anime_id INTEGER PRIMARY KEY, genre TEXT NOT NULL, section TEXT NOT NULL,
         published_at TEXT NOT NULL
@@ -290,17 +311,55 @@ async def google_translate(session, text):
         raise ValueError("Google Translate did not return Russian text")
     return translated
 
+def mymemory_source_language(text):
+    # MyMemory requires an explicit source language. Detect scripts where possible;
+    # use English only as a fallback for Latin-script sources.
+    if re.search(r"[\u3040-\u30ff]", text):
+        return "ja"
+    if re.search(r"[\u4e00-\u9fff]", text):
+        return "zh-CN"
+    if re.search(r"[\uac00-\ud7af]", text):
+        return "ko"
+    if re.search(r"[\u0600-\u06ff]", text):
+        return "ar"
+    if re.search(r"[\u0400-\u04ff]", text):
+        return "ru"
+    return "en"
+
+def split_utf8_chunks(text, max_bytes=450):
+    chunks, current = [], ""
+    for word in text.split():
+        candidate = (current + " " + word).strip()
+        if len(candidate.encode("utf-8")) <= max_bytes:
+            current = candidate
+            continue
+        if current:
+            chunks.append(current)
+        piece = ""
+        for char in word:
+            if len((piece + char).encode("utf-8")) > max_bytes:
+                chunks.append(piece)
+                piece = char
+            else:
+                piece += char
+        current = piece
+    if current:
+        chunks.append(current)
+    return chunks
+
 async def mymemory_translate(session, text):
-    source_lang = "ja" if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", text) else "en"
-    chunks = [text[i:i + 450] for i in range(0, len(text), 450)]
+    source_lang = mymemory_source_language(text)
+    chunks = split_utf8_chunks(text)
     result = []
     for chunk in chunks:
         async with session.get("https://api.mymemory.translated.net/get", params={"q": chunk, "langpair": f"{source_lang}|ru"}, headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
             response.raise_for_status()
             data = await response.json(content_type=None)
+        status = int(data.get("responseStatus", 0))
         translated = html.unescape(data.get("responseData", {}).get("translatedText", "")).strip()
-        if not translated or int(data.get("responseStatus", 0)) != 200:
-            raise ValueError("MyMemory translation failed")
+        details = str(data.get("responseDetails") or translated).upper()
+        if status != 200 or not translated or "INVALID SOURCE LANGUAGE" in details or "PLEASE SELECT TWO DISTINCT LANGUAGES" in details:
+            raise ValueError("MyMemory translation failed: " + details[:180])
         result.append(translated)
     return " ".join(result)
 
@@ -410,15 +469,20 @@ PROMO_TEXT = re.compile(
 )
 
 def article_text_matches_title(title, text_value):
+    """Reject unrelated boilerplate without requiring two exact title tokens."""
     title_words = {
         word for word in re.findall(r"[a-zа-яё0-9]{3,}", plain(title).casefold())
-        if word not in {"the", "and", "for", "with", "from", "this", "that", "game", "anime"}
+        if word not in {"the", "and", "for", "with", "from", "this", "that", "game", "anime",
+                        "new", "official", "announced", "reveals", "revealed", "gets"}
     }
     body_words = set(re.findall(r"[a-zа-яё0-9]{3,}", plain(text_value).casefold()))
     if not title_words:
         return len(text_value) >= 450
     overlap = len(title_words & body_words)
-    return overlap >= 2 or (len(title_words) == 1 and overlap == 1)
+    # Publishers frequently omit the full headline from the article body or use
+    # alternate transliterations. One distinctive matching token is enough;
+    # the separate 220-character minimum still excludes empty teasers.
+    return overlap >= 1
 
 async def fetch_article_text(session, link, title=""):
     """Read relevant article paragraphs only; reject newsletter, ad and unrelated page text."""
@@ -464,7 +528,7 @@ DISCORD_WEBHOOKS = {
 }
 
 async def publish_discord(session, channel_key, caption, photo=None, article_url="", source_url="", full_text=""):
-    """Publish a Discord-native editorial embed, separate from the compact Telegram teaser."""
+    """Mirror each editorial item to Discord at most once, even across retries/restarts."""
     webhook = DISCORD_WEBHOOKS.get(channel_key, "")
     if not webhook:
         log.info("Discord webhook not configured for %s; skipping mirror", channel_key)
@@ -472,17 +536,32 @@ async def publish_discord(session, channel_key, caption, photo=None, article_url
 
     title_match = re.search(r"<b>(.*?)</b>", caption, re.S | re.I)
     title = html.unescape(plain(title_match.group(1))) if title_match else "Новости"
-    # Discord receives the substantive article text, not Telegram's short teaser/CTA.
     body_source = full_text or caption
     body = re.sub(r"</?tg-spoiler>", "", str(body_source), flags=re.I)
-    body = plain(body).strip()
-    body = re.sub(r"\n{3,}", "\n\n", body)
-    if not body:
-        body = "Подробности публикации доступны по ссылкам ниже."
+    body = re.sub(r"\s+", " ", plain(body)).strip()
+    # Do not include source URL: syndicated copies often use different URLs but
+    # carry the same editorial text and image. They must produce one Discord post.
+    fingerprint = hashlib.sha256(
+        f"{channel_key}|{title.casefold()}|{body.casefold()}|{photo or ''}".encode("utf-8")
+    ).hexdigest()
+
+    conn = db()
+    try:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO discord_mirrors(fingerprint,channel,status,created_at) VALUES(?,?,?,?)",
+            (fingerprint, channel_key, "sending", datetime.now(timezone.utc).isoformat())
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            row = conn.execute("SELECT status FROM discord_mirrors WHERE fingerprint=?", (fingerprint,)).fetchone()
+            log.warning("Discord duplicate suppressed (%s, status=%s): %s", channel_key, row[0] if row else "unknown", title[:120])
+            return
+    finally:
+        conn.close()
 
     embed = {
         "title": title[:256],
-        "description": body[:4096],
+        "description": body[:4096] or "Подробности публикации доступны по ссылкам ниже.",
         "color": 0xE85D75 if channel_key == "anime" else 0x5865F2,
         "footer": {"text": "AniMuds · Новости аниме" if channel_key == "anime" else "GameMuds · Новости игр"},
     }
@@ -496,11 +575,32 @@ async def publish_discord(session, channel_key, caption, photo=None, article_url
     if fields:
         embed["fields"] = fields
     payload = {"embeds": [embed], "allowed_mentions": {"parse": []}}
-    async with session.post(webhook, json=payload, timeout=HTTP_TIMEOUT) as response:
-        if response.status >= 300:
-            detail = (await response.text())[:300]
-            raise RuntimeError(f"Discord webhook returned {response.status}: {detail}")
-    log.info("Mirrored %s post to Discord", channel_key)
+    try:
+        async with session.post(webhook, json=payload, timeout=HTTP_TIMEOUT) as response:
+            if response.status >= 300:
+                detail = (await response.text())[:300]
+                raise RuntimeError(f"Discord webhook returned {response.status}: {detail}")
+        conn = db()
+        try:
+            conn.execute(
+                "UPDATE discord_mirrors SET status='sent',sent_at=?,error='' WHERE fingerprint=?",
+                (datetime.now(timezone.utc).isoformat(), fingerprint)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        log.info("Mirrored %s post to Discord", channel_key)
+    except Exception as exc:
+        # A timeout may happen after Discord accepted the message; reserve the key to prevent duplicates.
+        conn = db()
+        try:
+            conn.execute("UPDATE discord_mirrors SET status='uncertain',error=? WHERE fingerprint=?",
+                         (str(exc)[:500], fingerprint))
+            conn.commit()
+        finally:
+            conn.close()
+        raise
+
 DISCORD_INVITE = "https://discord.gg/7jmdjDprM"
 DISCORD_FOOTER = (
     "\n\n━━━━━━━━━━━━━━\n"
@@ -571,11 +671,24 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
             if len(caption) <= 1024:
                 await bot.send_photo(channel, photo=photo, caption=caption)
             else:
-                # Preserve the article CTA and navigation; shorten only the editorial excerpt.
-                log.warning("Caption exceeds Telegram photo limit (%d); shortening summary", len(caption))
-                caption = re.sub(r"(?s)(<tg-spoiler>).*?(</tg-spoiler>)", r"\1Подробности — в полном материале.\\2", caption)
+                # Never truncate the Telegraph CTA: Telegram's 1024-char photo caption
+                # limit previously cut the article link off the end of long captions.
+                log.warning("Caption exceeds Telegram photo limit (%d); preserving Telegraph CTA", len(caption))
+                article_cta = re.search(r'<a\s+href="https?://[^"]+"[^>]*>Читать полный материал</a>', caption)
+                cta_html = article_cta.group(0) if article_cta else ""
+                title_match = re.search(r"<b>.*?</b>", caption, re.S)
+                compact_parts = []
+                if title_match:
+                    compact_parts.append(title_match.group(0))
+                if cta_html:
+                    compact_parts.append("📖 " + cta_html)
+                else:
+                    # If the CTA is missing for any reason, expose the Telegraph URL in logs
+                    # rather than silently pretending the full article is available.
+                    log.error("Telegraph page was created but its CTA could not be found in caption: %s", article_url)
+                caption = "\\n\\n".join(compact_parts) or "Полная версия материала подготовлена."
                 if len(caption) > 1024:
-                    caption = caption[:1000].rsplit(" ", 1)[0] + "…"
+                    caption = caption[:900]
                 await bot.send_photo(channel, photo=photo, caption=caption)
         except Exception:
             log.warning("Source image unavailable; publishing text-only", exc_info=True)
@@ -604,7 +717,7 @@ def score_news(channel, title, summary):
                 score += 12
             if re.search(r"price|pricing|launch|release|availability|roadmap|production|shortage|цена|поступил в продаж|дефицит|производств|поставк", text, re.I):
                 score += 12
-            if re.search(r"rumou?r|reportedly|allegedly|leak\\b|unconfirmed|слух|утечк|неподтвержден", text, re.I):
+            if re.search(r"rumou?r|reportedly|allegedly|leak\b|unconfirmed|слух|утечк|неподтвержден", text, re.I):
                 score -= 18
             return max(0, min(100, score))
         if GAME_EXCLUDE.search(text):
@@ -625,9 +738,9 @@ def score_news(channel, title, summary):
             score += 10
         if "release date" in text or "launch date" in text:
             score += 8
-        if re.search(r"\\b(trailer|gameplay reveal|teaser)\\b", text, re.I):
+        if re.search(r"\b(trailer|gameplay reveal|teaser)\b", text, re.I):
             score += 10
-        if re.search(r"\\b(release date|launch date)\\b", text, re.I):
+        if re.search(r"\b(release date|launch date)\b", text, re.I):
             score += 8
         if re.search(r"\b(shut down|shutdown|acquisition|layoffs?|delayed|cancell?ed)\b|закры|увольнен|перенес|отмен", text, re.I):
             score += 12
@@ -665,6 +778,18 @@ def score_news(channel, title, summary):
     if re.search(r"rumou?r|reportedly|allegedly|leak\b|unconfirmed", text, re.I): score -= 18
     if len(title) < 18: score -= 8
     return max(0, min(100, score))
+
+def broad_candidate(channel, title, summary):
+    """Wide discovery gate: relevant stories reach the editorial judge beyond old keyword scoring."""
+    text = (str(title or "") + " " + str(summary or "")).casefold()
+    if channel == "anime":
+        return bool(re.search(
+            r"anime|manga|manhwa|manhua|animation|animated series|voice actor|seiyuu|studio|director|animator|mangaka|light novel|アニメ|漫画|声優|制作|監督|аниме|манг|манхв|анимац|сэйю|озвуч|студи|режисс|мультсериал",
+            text, re.I))
+    return bool(re.search(
+        r"game|gaming|videogame|video game|pc game|console|playstation|xbox|nintendo|steam|epic games|developer|publisher|studio|esports|tournament|gpu|graphics card|video card|cpu|processor|chip|semiconductor|nvidia|amd|intel|geforce|radeon|ryzen|rtx|motherboard|gaming pc|pc build|game engine|games industry|игр|гейм|разработчик|издател|студи|киберспорт|турнир|видеокарт|процессор|чип|желез|индустри|движок|консол|платформ|раздач|трейлер|игров",
+        text, re.I))
+
 
 def relevant_anime(title, summary):
     return score_news("anime", title, summary) > 0
@@ -1290,8 +1415,9 @@ async def collect_channel(session, key):
                     title = plain(entry.get("title"))
                     summary = plain(entry.get("summary") or entry.get("description"))
                     score = score_news(key, title, summary)
-                    if score:
-                        found.append((score, source, entry, link, title, summary))
+                    if score or (editorial_ai_configured() and broad_candidate(key, title, summary)):
+                        # Broad candidates are not auto-approved; the editorial judge decides their value.
+                        found.append((score or 35, source, entry, link, title, summary))
                     else:
                         conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
                 return found
@@ -1327,7 +1453,31 @@ async def collect_channel(session, key):
                 if len(plain(source_text)) < 220 or not article_text_matches_title(original_title, source_text):
                     log.info("Skip article without substantial title-relevant content (%s): %s", key, link)
                     continue
-                summary = await translate_ru(session, source_text[:5200 if key == "anime" else 5200]) if source_text else ""
+                editorial = await review_story(
+                    session, key, original_title, source_text, source_name=source, heuristic_score=score
+                ) if source_text else None
+                if editorial:
+                    score = editorial["score"]
+                    if editorial["tier"] in {"C", "D"} or score < MIN_AUTO_PUBLISH_SCORE:
+                        log.info(
+                            "Editorial hold/drop (%s, %s/100, %s, confidence %.2f): %s — %s",
+                            editorial["tier"], score, editorial["content_type"],
+                            editorial["confidence"], original_title, editorial["reason"]
+                        )
+                        # Keep a trace of low-priority material for audit, but never auto-publish it.
+                        status = "review" if editorial["tier"] == "C" else "rejected"
+                        conn.execute("""INSERT OR IGNORE INTO queue
+                            (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status,full_text,
+                             editorial_tier,content_type,rubric,editorial_reason,editorial_confidence)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            (link, key, "", image_url(entry), score, original_title, "", source,
+                             "", datetime.now(timezone.utc).isoformat(), status, source_text,
+                             editorial["tier"], editorial["content_type"], editorial["rubric"],
+                             editorial["reason"], editorial["confidence"]))
+                        conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
+                        conn.commit()
+                        continue
+                summary = await translate_ru(session, source_text[:5200]) if source_text else ""
                 anime_extra = await shikimori_recommendation(session, original_title, original_summary) if key == "anime" else ""
                 gaming_extra = await steam_game_info(session, original_title, original_summary) if key == "gaming" else ""
                 # Keep the source title recognizable and add the verified Russian title in brackets.
@@ -1348,10 +1498,16 @@ async def collect_channel(session, key):
                 photo = image_url(entry) or await page_image(session, link)
                 parsed_date = entry.get("published_parsed") or entry.get("updated_parsed")
                 published = datetime(*parsed_date[:6], tzinfo=timezone.utc).isoformat() if parsed_date else ""
+                decision = editorial or {}
                 conn.execute("""INSERT OR IGNORE INTO queue
-                    (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status,full_text)
-                    VALUES (?,?,?,?,?,?,?,?,?,?, 'pending', ?)""",
-                    (link, key, caption, photo, score, title, extract_tags(key, original_title, title), source, published, datetime.now(timezone.utc).isoformat(), summary))
+                    (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status,full_text,
+                     editorial_tier,content_type,rubric,editorial_reason,editorial_confidence)
+                    VALUES (?,?,?,?,?,?,?,?,?,?, 'pending', ?,?,?,?,?,?)""",
+                    (link, key, caption, photo, score, title, extract_tags(key, original_title, title), source,
+                     published, datetime.now(timezone.utc).isoformat(), summary,
+                     decision.get("tier", ""), decision.get("content_type", "news"),
+                     decision.get("rubric", ""), decision.get("reason", ""),
+                     decision.get("confidence", 0.0)))
                 if conn.total_changes: added += 1
                 conn.commit()
             except Exception:
@@ -1800,7 +1956,8 @@ async def status(message):
             f"AniMuds: {'пауза' if PAUSED['anime'] else 'активен'} · очередь {pending_count(conn,'anime')} · сегодня без лимита\n"
             f"GameMuds: {'пауза' if PAUSED['gaming'] else 'активен'} · очередь {pending_count(conn,'gaming')} · сегодня без лимита\n"
             f"Сбор: раз в {POLL_INTERVAL} мин. · Публикация: раз в {POST_INTERVAL} мин. · Перевод: {'включён' if TRANSLATE else 'выключен'}\n"
-            f"Аниме-подборка: ежедневно в {GENRE_DIGEST_HOUR:02d}:{GENRE_DIGEST_MINUTE:02d} МСК · жанр меняется раз в {GENRE_ROTATION_DAYS} дня"
+            f"ИИ-редактор: {'включён' if editorial_ai_configured() else 'не настроен'} · порог публикации: {MIN_AUTO_PUBLISH_SCORE}/100\n"
+            f"Аниме-подборка: ежедневно в {GENRE_DIGEST_HOUR:02d}:{GENRE_DIGEST_MINUTE:02d} · часовой пояс {EDITORIAL_TZ.key} · жанр меняется раз в {GENRE_ROTATION_DAYS} дня"
         )
     finally: conn.close()
 
@@ -1818,6 +1975,33 @@ async def queue_command(message):
             lines.append(f"• {'AniMuds' if key == 'anime' else 'GameMuds'} · {priority} — {html.escape(title[:100])}")
         await message.answer("\n".join(lines))
     finally: conn.close()
+
+async def editorial_review_queue(message):
+    """Show low-priority C-tier stories held for a human editorial decision."""
+    if not admin(message):
+        return
+    conn = db()
+    try:
+        rows = conn.execute(
+            "SELECT id,channel,score,title,content_type,rubric,editorial_reason,editorial_confidence,url "
+            "FROM queue WHERE status='review' ORDER BY created_at DESC LIMIT 10"
+        ).fetchall()
+        if not rows:
+            await message.answer("Очередь редакторской проверки пуста.")
+            return
+        lines = ["<b>Материалы на редакторской проверке:</b>"]
+        for item_id, channel, score, title, kind, rubric, reason, confidence, url in rows:
+            lines.append(
+                f"\n<b>#{item_id} · {'AniMuds' if channel == 'anime' else 'GameMuds'} · C ({score}/100)</b>\n"
+                f"{html.escape(title[:180])}\n"
+                f"Тип: {html.escape(kind or 'не определён')} · рубрика: {html.escape(rubric or 'не определена')}\n"
+                f"Причина: {html.escape(reason or 'нужна проверка')} · уверенность: {confidence:.0%}\n"
+                f'<a href="{html.escape(url, quote=True)}">Источник</a>'
+            )
+        await message.answer("\n".join(lines), disable_web_page_preview=True)
+    finally:
+        conn.close()
+
 
 async def set_post_interval(message):
     global POST_INTERVAL
@@ -2019,8 +2203,8 @@ async def test_rubrics(message):
 
 RUBRIC_PUBLISH_LOCK = asyncio.Lock()
 
-async def _rubric_rss_item(session, pattern, channel_key="anime"):
-    """Return one recent, source-backed RSS item; fetch feeds concurrently with hard HTTP timeouts."""
+async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=None, anniversary_only=False, excluded_links=None):
+    """Return the first fully verified recent RSS story, trying alternatives when one page is unusable."""
     async def load_feed(source, feed_url):
         try:
             timeout = aiohttp.ClientTimeout(total=12, connect=5)
@@ -2035,34 +2219,55 @@ async def _rubric_rss_item(session, pattern, channel_key="anime"):
                 link = clean(entry.get("link", ""))
                 if not link or not title or not pattern.search(title + " " + summary):
                     continue
+                if rubric_key and classify_game_rubric(title, summary) != rubric_key:
+                    continue
+                if anniversary_only and not is_anniversary_material(title, summary):
+                    continue
+                if excluded_links and link in excluded_links:
+                    continue
                 age = entry_age_hours(entry)
                 if age is not None and age > 72:
                     continue
                 found.append((age if age is not None else 9999, source, entry, title, summary, link))
             return found
         except Exception as exc:
-            log.debug("Rubric RSS source failed: %s (%s)", source, exc)
+            log.warning("Rubric RSS source unavailable: %s (%s)", source, str(exc)[:180])
             return []
 
     batches = await asyncio.gather(*(load_feed(source, url) for source, url in FEEDS[channel_key]))
     candidates = [item for batch in batches for item in batch]
     candidates.sort(key=lambda x: x[0])
-    if not candidates:
-        return None
-    _, source, entry, title, summary, link = candidates[0]
-    # The RSS teaser is not the article: retrieve the source page before drafting.
-    rss_text = "" if PROMO_TEXT.search(plain(summary)) else plain(summary)
-    if not article_text_matches_title(title, rss_text):
-        rss_text = ""
-    body = await fetch_article_text(session, link, title)
-    if len(body) > len(rss_text):
-        rss_text = body
-    if len(rss_text) < 220 or not article_text_matches_title(title, rss_text):
-        return None
-    summary = rss_text
-    translated_title = await translate_ru(session, title)
-    translated_summary = await translate_ru(session, summary[:3500]) if summary else ""
-    return source, entry, translated_title, translated_summary, link
+
+    # Do not stop at the newest headline: syndicated feeds often contain pages whose
+    # article body is blocked, too short, or unrelated. Try the next candidate instead.
+    attempted = set()
+    for _, source, entry, title, summary, link in candidates:
+        if link in attempted or (excluded_links and link in excluded_links):
+            continue
+        attempted.add(link)
+        rss_text = "" if PROMO_TEXT.search(plain(summary)) else plain(summary)
+        if not article_text_matches_title(title, rss_text):
+            rss_text = ""
+        try:
+            body = await fetch_article_text(session, link, title)
+        except Exception as exc:
+            log.debug("Rubric article fetch failed: %s (%s)", link, str(exc)[:160])
+            body = ""
+        article = body if len(body) > len(rss_text) else rss_text
+        if len(article) < 220 or not article_text_matches_title(title, article):
+            continue
+
+        translated_title = await translate_ru(session, title)
+        translated_summary = await translate_ru(session, article[:3500])
+        if not translated_title or not translated_summary:
+            continue
+        if excluded_links is not None:
+            excluded_links.add(link)
+        return source, entry, translated_title, translated_summary, link
+
+    log.info("No fully verified candidate for rubric=%s channel=%s; checked %d candidates",
+             rubric_key or "anime", channel_key, len(attempted))
+    return None
 
 async def _rubric_ranked_post(session, now):
     async with session.get("https://shikimori.one/api/animes",
@@ -2093,20 +2298,37 @@ async def publish_all_rubrics(message):
         await message.answer("Публикация рубрик уже выполняется. Дождись итогового отчёта.")
         return
     async with RUBRIC_PUBLISH_LOCK:
-        status_message = await message.answer("Собираю материалы для рубрик. Проверяю источники; затем опубликую всё найденное и пришлю отчёт.")
         now = datetime.now(EDITORIAL_TZ)
         day_key = now.date().isoformat()
+        force = (getattr(message, "text", "") or "").strip().lower().endswith(" force")
         conn = db()
         try:
             conn.execute("""CREATE TABLE IF NOT EXISTS rubric_publications (
                 publish_date TEXT NOT NULL, rubric TEXT NOT NULL, posted_at TEXT NOT NULL,
                 PRIMARY KEY (publish_date, rubric)
             )""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS rubric_batch_runs (
+                run_date TEXT PRIMARY KEY, attempted_at TEXT NOT NULL
+            )""")
+            previous = conn.execute(
+                "SELECT attempted_at FROM rubric_batch_runs WHERE run_date=?", (day_key,)
+            ).fetchone()
+            if previous and not force:
+                await message.answer(
+                    "Пакет рубрик уже запускался сегодня. Повтор заблокирован, чтобы не гонять "
+                    "одни и те же источники. Для осознанного повторного запуска: /publishallrubrics force"
+                )
+                return
+            conn.execute(
+                "INSERT OR REPLACE INTO rubric_batch_runs(run_date, attempted_at) VALUES (?,?)",
+                (day_key, datetime.now(timezone.utc).isoformat())
+            )
             conn.commit()
             done = {row[0] for row in conn.execute(
                 "SELECT rubric FROM rubric_publications WHERE publish_date=?", (day_key,)).fetchall()}
         finally:
             conn.close()
+        status_message = await message.answer("Собираю материалы для рубрик. Проверяю источники; затем опубликую всё найденное и пришлю отчёт.")
 
         report = []
         async with aiohttp.ClientSession() as session:
@@ -2132,23 +2354,10 @@ async def publish_all_rubrics(message):
             rubric = "anime_calendar"
             if rubric not in done:
                 try:
-                    birthday = now.strftime("%m-%d")
-                    async with session.get("https://shikimori.one/api/people",
-                        params={"birthday": birthday, "limit": 10, "order": "popularity"},
-                        headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
-                        response.raise_for_status()
-                        people = await response.json(content_type=None)
-                    people = [p for p in people if isinstance(p, dict) and (p.get("russian") or p.get("name"))]
-                    if people:
-                        lines = [f"🎂 <b>АНИМЕ-КАЛЕНДАРЬ · {now.strftime('%d.%m')}</b>", "",
-                                 "Сегодня день рождения отмечают персонажи:"]
-                        for p in people[:8]:
-                            name = plain(p.get("russian") or p.get("name"))
-                            lines.append("• <b>" + html.escape(name) + "</b>")
-                        lines += ["", '<a href="https://shikimori.one">Источник: Shikimori</a>', "#АнимеКалендарь"]
-                        jobs.append((rubric, "anime", "\n".join(lines), None))
-                    else:
-                        report.append("Аниме-календарь — пропуск: Shikimori не вернул персонажей на эту дату.")
+                    # Shikimori exposes person/character search, not a public birthday-list
+                    # endpoint. The former /api/people?birthday=... call returns 404;
+                    # do not fabricate a calendar from an unsupported query.
+                    report.append("Аниме-календарь — пропуск: Shikimori не предоставляет публичный список дней рождения по дате; нужен отдельный проверяемый источник.")
                 except Exception as exc:
                     log.warning("Anime calendar rubric failed", exc_info=True)
                     report.append("Аниме-календарь — ошибка источника: " + str(exc)[:120])
@@ -2168,11 +2377,15 @@ async def publish_all_rubrics(message):
             else:
                 report.append("Аниме-неделя — запланирована на понедельник.")
 
+            # Prevent one RSS story from being recycled into multiple editorial rubrics.
+            used_anime_rubric_links = set()
+
             # 3. Studio feature: use a recent source item explicitly mentioning production/studios.
             rubric = "studios"
             if rubric not in done:
                 item = await _rubric_rss_item(session, re.compile(
-                    r"studio|animation studio|production committee|director|animator|production staff|студи|режисс|аниматор|производств", re.I))
+                    r"studio|animation studio|production committee|director|animator|production staff|студи|режисс|аниматор|производств", re.I),
+                    excluded_links=used_anime_rubric_links)
                 if item:
                     source, entry, title, summary, link = item
                     body = (f"🏢 <b>ЗА КАДРОМ СТУДИЙ</b>\n\n<b>{html.escape(title[:220])}</b>\n\n"
@@ -2189,7 +2402,8 @@ async def publish_all_rubrics(message):
             rubric = "manga_radar"
             if rubric not in done:
                 item = await _rubric_rss_item(session, re.compile(
-                    r"manga|manhwa|manhua|chapter|serialization|mangaka|манг|манхв|глава|том|серия", re.I))
+                    r"manga|manhwa|manhua|chapter|serialization|mangaka|манг|манхв|глава|том|серия", re.I),
+                    excluded_links=used_anime_rubric_links)
                 if item:
                     source, entry, title, summary, link = item
                     body = (f"📚 <b>МАНГА-РАДАР</b>\n\n<b>{html.escape(title[:220])}</b>\n\n"
@@ -2223,7 +2437,8 @@ async def publish_all_rubrics(message):
             rubric = "this_day"
             if rubric not in done:
                 item = await _rubric_rss_item(session, re.compile(
-                    r"anniversary|years ago|on this day|announced on|памятн|годовщин|в этот день", re.I))
+                    r"anniversary|years ago|on this day|announced on|памятн|годовщин|в этот день", re.I),
+                    anniversary_only=True, excluded_links=used_anime_rubric_links)
                 if item:
                     source, entry, title, summary, link = item
                     body = (f"⏳ <b>В ЭТОТ ДЕНЬ В АНИМЕ</b>\n\n<b>{html.escape(title[:220])}</b>\n\n"
@@ -2286,7 +2501,7 @@ async def publish_all_rubrics(message):
                     report.append(heading + " — уже опубликовано сегодня.")
                     continue
                 try:
-                    item = await _rubric_rss_item(session, pattern, channel_key="gaming")
+                    item = await _rubric_rss_item(session, pattern, channel_key="gaming", rubric_key=rubric)
                     if item:
                         source, entry, title, summary, link = item
                         body = (f"🎮 <b>{html.escape(heading.upper())}</b>\n\n"
@@ -2357,8 +2572,7 @@ async def publish_all_rubrics(message):
 
 
 async def daily_rubric_worker(bot):
-    """Retry unfinished daily rubrics; successful items are protected by rubric_publications."""
-    retry_minutes = max(5, int(os.getenv("DAILY_RUBRICS_RETRY_MINUTES", "15")))
+    """Run the daily rubric batch once per local date; missing sources do not trigger retry loops."""
     while True:
         try:
             now = datetime.now(EDITORIAL_TZ)
@@ -2372,19 +2586,25 @@ async def daily_rubric_worker(bot):
                 last_run = setting(conn, "last_daily_rubrics_attempt", "")
             finally:
                 conn.close()
-
-            elapsed = None
+            last_date = ""
             if last_run:
                 try:
                     previous = datetime.fromisoformat(last_run)
                     if previous.tzinfo is None:
                         previous = previous.replace(tzinfo=EDITORIAL_TZ)
-                    elapsed = (now - previous.astimezone(EDITORIAL_TZ)).total_seconds() / 60
+                    last_date = previous.astimezone(EDITORIAL_TZ).date().isoformat()
                 except ValueError:
-                    # Migrate the old date-only marker; it must not suppress today's retry.
-                    elapsed = None
+                    last_date = last_run[:10] if len(last_run) >= 10 else ""
 
-            if now >= scheduled and (elapsed is None or elapsed >= retry_minutes):
+            if now >= scheduled and last_date != now.date().isoformat():
+                # Persist the attempt BEFORE work starts: exceptions or empty feeds must not
+                # cause this entire batch to be re-run every few minutes.
+                conn = db()
+                try:
+                    set_setting(conn, "last_daily_rubrics_attempt", now.isoformat())
+                    conn.commit()
+                finally:
+                    conn.close()
                 if not ADMINS:
                     log.error("Daily rubrics not started: ADMIN_IDS is empty")
                 else:
@@ -2395,14 +2615,8 @@ async def daily_rubric_worker(bot):
                     async def report_to_admin(text):
                         await bot.send_message(chat_id=admin_id, text=text)
                     message.answer = report_to_admin
-                    log.info("Starting/retrying daily rubrics for %s", now.date().isoformat())
+                    log.info("Starting daily rubrics once for %s", now.date().isoformat())
                     await publish_all_rubrics(message)
-                    conn = db()
-                    try:
-                        set_setting(conn, "last_daily_rubrics_attempt", now.isoformat())
-                        conn.commit()
-                    finally:
-                        conn.close()
             await asyncio.sleep(45)
         except asyncio.CancelledError:
             raise
@@ -2416,6 +2630,9 @@ async def test_translation(message):
     sample = "The second season of the anime has been officially announced. A new trailer reveals the October 2027 premiere."
     try:
         async with aiohttp.ClientSession() as session: result = await translate_ru(session, sample)
+        if not is_russian(result):
+            await message.answer("<b>Проверка перевода:</b> переводчики не вернули русский текст. Исходный текст сохранён; подробности смотри в логах сервиса.")
+            return
         await message.answer("<b>Проверка перевода:</b>\n" + html.escape(result))
     except Exception as exc:
         log.exception("Translation test failed")
@@ -2448,6 +2665,7 @@ async def main():
     dispatcher.message.register(publish_all_rubrics, Command("publishallrubrics"))
     dispatcher.message.register(test_translation, Command("testtranslation"))
     dispatcher.message.register(queue_command, Command("queue"))
+    dispatcher.message.register(editorial_review_queue, Command("review"))
     dispatcher.message.register(set_post_interval, Command("setpostinterval"))
     async with aiohttp.ClientSession() as session:
         collectors = asyncio.create_task(collect_worker(session))

@@ -27,7 +27,13 @@ Deploy the `main` branch to Railway. Mount a persistent volume at `/data` and co
 - `POST_INTERVAL_MINUTES=2` (allowed admin command values: 2, 5 or 10)
 - `MAX_POSTS_PER_FEED=12`
 - `TRANSLATE_TO_RUSSIAN=true`
+- `EDITORIAL_API_KEY` — API key for an OpenAI-compatible editorial model (required to enable AI judgment)
+- `EDITORIAL_API_URL` — Chat Completions endpoint (default: `https://api.openai.com/v1/chat/completions`)
+- `EDITORIAL_MODEL` — model name (default: `gpt-4.1-mini`)
+- `EDITORIAL_MIN_AUTO_PUBLISH_SCORE=55` — minimum AI score for automatic publication; lower-scoring items are held/rejected
 - `PORT=8080`
+
+When the editorial API is configured, broad relevant candidates are sent to the AI editor after article extraction. The editor labels factual news vs opinion/review/guide/rumor/advertising, assigns S/A/B/C/D and a 0–100 score, and stores its rationale and confidence. C items are held for review; D and non-news items are not published. Without the API key, the legacy heuristic filter remains active and broad discovery is not enabled.
 
 Add the bot as an administrator to both channels with permission to post messages.
 
