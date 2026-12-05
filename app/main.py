@@ -93,6 +93,14 @@ FEEDS = {
         ("Honey's Anime", "https://honeysanime.com/feed/"),
         ("AnimeNation", "https://www.animenation.net/blog/feed/"),
         ("Otaku USA Magazine", "https://otakuusamagazine.com/feed/"),
+        ("Manga Mogura RE", "https://mangamogurareport.com/feed/"),
+        ("Manga Alerts", "https://mangaalerts.com/feed/"),
+        ("Anime News Network - Industry", "https://www.animenewsnetwork.com/news/rss.xml"),
+        ("J-List News", "https://blog.jlist.com/feed/"),
+        ("SoraNews24", "https://soranews24.com/feed/"),
+        ("Japan Anime News", "https://www.japan-animenews.com/feed/"),
+        ("The Fandom Post", "https://www.fandompost.com/feed/"),
+        ("Manga Planet", "https://mangaplanet.com/feed/"),
     ],
     "gaming": [
         ("Gematsu", "https://www.gematsu.com/feed"),
@@ -121,6 +129,20 @@ FEEDS = {
         ("VideoCardz", "https://videocardz.com/feed"),
         ("TechSpot", "https://www.techspot.com/backend.xml"),
         ("Wccftech", "https://wccftech.com/feed/"),
+        ("The Verge - Gaming", "https://www.theverge.com/rss/games/index.xml"),
+        ("The Guardian - Games", "https://www.theguardian.com/games/rss"),
+        ("GOG News", "https://www.gog.com/news.rss"),
+        ("PlayStation Blog", "https://blog.playstation.com/feed/"),
+        ("Nintendo Everything", "https://nintendoeverything.com/feed/"),
+        ("Gematsu - Japanese releases", "https://www.gematsu.com/feed"),
+        ("MMORPG.com", "https://www.mmorpg.com/rss"),
+        ("Game Rant", "https://gamerant.com/feed/"),
+        ("TechRadar Gaming", "https://www.techradar.com/feeds/tag/gaming"),
+        ("Overclock3D", "https://overclock3d.net/feed/"),
+        ("AnandTech", "https://www.anandtech.com/rss/"),
+        ("ServeTheHome", "https://www.servethehome.com/feed/"),
+        ("Phoronix", "https://www.phoronix.com/rss.php"),
+        ("The Register - Hardware", "https://www.theregister.com/hardware/headlines.atom"),
     ],
 }
 ANIME_INCLUDE = re.compile(r"\b(anime|manga|manhwa|manhua|tv anime|anime film|anime movie|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|release date|airs|airing|debut|trailer|teaser|pv\b|promo|new video|cast|staff|visual|key visual|theme song|opening theme|ending theme|final chapter|serialization|serialized|manga creator|hiatus|returns to|resumes|volume \d+|film reveals|movie reveals)\b|announc\w*|adapt\w*|premier\w*|アニメ|漫画|マンガ|放送|公開|発表|制作|第[二三四五六七八九十0-9]+期|予告|キャスト|声優|ビジュアル|主題歌|最終回|連載|休載|再開", re.I)
@@ -427,7 +449,10 @@ class ArticleTextParser(HTMLParser):
             self.skip_depth += 1
         if is_article:
             self.article_depth += 1
-        if self.article_depth and not self.skip_depth and tag in ("p", "h1", "h2", "h3", "li", "blockquote"):
+        # Some publishers (and many RSS-linked landing pages) omit semantic
+        # <article>/<main> wrappers. Capture ordinary paragraphs as a fallback;
+        # known navigation, footer, promo and sidebar containers remain excluded.
+        if not self.skip_depth and tag in ("p", "h1", "h2", "h3", "li", "blockquote"):
             self.current = []
             self.current_tag = tag
 
@@ -449,7 +474,7 @@ class ArticleTextParser(HTMLParser):
             self.current_tag = None
 
     def handle_data(self, data):
-        if self.article_depth and not self.skip_depth and self.current_tag and data.strip():
+        if not self.skip_depth and self.current_tag and data.strip():
             self.current.append(data.strip())
 
 
