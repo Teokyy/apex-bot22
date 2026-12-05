@@ -534,9 +534,10 @@ async def publish_discord(session, channel_key, caption, photo=None, article_url
     body_source = full_text or caption
     body = re.sub(r"</?tg-spoiler>", "", str(body_source), flags=re.I)
     body = re.sub(r"\s+", " ", plain(body)).strip()
-    identity = source_url or article_url or f"{title}|{body}|{photo or ''}"
+    # Do not include source URL: syndicated copies often use different URLs but
+    # carry the same editorial text and image. They must produce one Discord post.
     fingerprint = hashlib.sha256(
-        f"{channel_key}|{identity}|{title}|{body}|{photo or ''}".encode("utf-8")
+        f"{channel_key}|{title.casefold()}|{body.casefold()}|{photo or ''}".encode("utf-8")
     ).hexdigest()
 
     conn = db()
