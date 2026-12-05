@@ -40,8 +40,17 @@ _GAME_RULES = {
 def classify_game_rubric(title, summary=""):
     """Return one precise rubric key, or None when no category is defensible."""
     text = f"{title or ''} {summary or ''}"
-    # More specific categories must win before broad studio/industry terms.
-    for key in ("esports", "game_updates", "game_releases", "game_radar"):
+    # A game title or platform name alone is not an esports event.
+    esports_event = re.compile(
+        r"\\b(esports?|tournament|championship|qualifier|grand final|playoffs?|"
+        r"major|match(?:day)?|roster|standings|bracket)\\b|"
+        r"киберспорт|турнир|чемпионат|квалификац|плей-офф|финал турнира|состав команды|матч",
+        re.I,
+    )
+    if esports_event.search(text):
+        return "esports"
+    # DLC/expansion/season are not patch notes unless an actual update is described.
+    for key in ("game_updates", "game_releases", "game_radar"):
         if _GAME_RULES[key].search(text):
             return key
     if _GAME_RULES["game_studios"].search(text):
