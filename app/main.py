@@ -717,7 +717,7 @@ def score_news(channel, title, summary):
                 score += 12
             if re.search(r"price|pricing|launch|release|availability|roadmap|production|shortage|цена|поступил в продаж|дефицит|производств|поставк", text, re.I):
                 score += 12
-            if re.search(r"rumou?r|reportedly|allegedly|leak\\b|unconfirmed|слух|утечк|неподтвержден", text, re.I):
+            if re.search(r"rumou?r|reportedly|allegedly|leak\b|unconfirmed|слух|утечк|неподтвержден", text, re.I):
                 score -= 18
             return max(0, min(100, score))
         if GAME_EXCLUDE.search(text):
