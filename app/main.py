@@ -2349,6 +2349,78 @@ async def _rubric_ranked_post(session, now):
               '<a href="https://shikimori.one">Источник: Shikimori</a>', "#АнимеРейтинг"]
     return "\n".join(lines)
 
+async def build_anime_birthday_post(session, now):
+    """Fetch today's anime character birthdays from AniList's dedicated API filter."""
+    query = """
+    query ($page: Int, $perPage: Int) {
+      Page(page: $page, perPage: $perPage) {
+        characters(isBirthday: true, sort: FAVOURITES_DESC) {
+          id
+          name { full native }
+          image { large }
+          siteUrl
+          favourites
+          dateOfBirth { year month day }
+          media { nodes { title { romaji english } } }
+        }
+      }
+    }
+    """
+    async with session.post(
+        "https://graphql.anilist.co",
+        json={"query": query, "variables": {"page": 1, "perPage": 50}},
+        headers={**HEADERS, "Content-Type": "application/json"},
+        timeout=HTTP_TIMEOUT,
+    ) as response:
+        response.raise_for_status()
+        payload = await response.json(content_type=None)
+    if payload.get("errors"):
+        raise ValueError("AniList birthday query: " + plain(payload["errors"][0].get("message", "GraphQL error"))[:180])
+    characters = ((payload.get("data") or {}).get("Page") or {}).get("characters") or []
+    characters = [x for x in characters if isinstance(x, dict) and (x.get("name") or {}).get("full")]
+    if not characters:
+        return None
+
+    # Sort locally as an additional safeguard; AniList's sort is popularity-based.
+    characters.sort(key=lambda x: int(x.get("favourites") or 0), reverse=True)
+    lines = [
+        "🎂 <b>АНИМЕ-КАЛЕНДАРЬ: ДНИ РОЖДЕНИЯ ПЕРСОНАЖЕЙ</b>",
+        f"<i>{now.strftime('%d.%m.%Y')} · персонажи, чья дата рождения указана на AniList</i>",
+        "",
+    ]
+    for item in characters[:12]:
+        name = (item.get("name") or {}).get("full") or "Без имени"
+        native = (item.get("name") or {}).get("native") or ""
+        url = item.get("siteUrl") or "https://anilist.co"
+        favourites = int(item.get("favourites") or 0)
+        media_nodes = ((item.get("media") or {}).get("nodes") or [])
+        media_names = []
+        for media in media_nodes:
+            title = media.get("title") or {}
+            media_name = title.get("english") or title.get("romaji")
+            if media_name and media_name not in media_names:
+                media_names.append(media_name)
+            if len(media_names) == 2:
+                break
+        line = f'• <a href="{html.escape(url, quote=True)}"><b>{html.escape(name)}</b></a>'
+        if native and native.casefold() != name.casefold():
+            line += f" ({html.escape(native)})"
+        if media_names:
+            line += " — " + ", ".join(html.escape(x) for x in media_names)
+        if favourites:
+            line += f" · ♥ {favourites:,}".replace(",", " ")
+        lines.append(line)
+
+    lines += [
+        "",
+        f"<i>Найдено в AniList: {len(characters)} персонажей. Показаны первые {min(12, len(characters))} по числу добавлений в избранное.</i>",
+        '<a href="https://anilist.co">Источник и карточки персонажей: AniList</a>',
+        "#АнимеКалендарь #ДеньРождения",
+    ]
+    photo = next((x.get("image", {}).get("large") for x in characters if (x.get("image") or {}).get("large")), None)
+    return "\n".join(lines), photo
+
+
 async def publish_all_rubrics(message):
     """Admin-only, resumable daily publishing of source-backed editorial rubrics."""
     if not admin(message):
@@ -2409,17 +2481,19 @@ async def publish_all_rubrics(message):
                     )
                     jobs.append((rubric, "anime", anniversary, None))
 
-            # 1. Character birthday calendar — only publish when Shikimori returns dated records.
+            # 1. Character birthday calendar — AniList exposes a dedicated isBirthday filter.
             rubric = "anime_calendar"
             if rubric not in done:
                 try:
-                    # Shikimori exposes person/character search, not a public birthday-list
-                    # endpoint. The former /api/people?birthday=... call returns 404;
-                    # do not fabricate a calendar from an unsupported query.
-                    report.append("Аниме-календарь — пропуск: Shikimori не предоставляет публичный список дней рождения по дате; нужен отдельный проверяемый источник.")
+                    birthday_post = await build_anime_birthday_post(session, now)
+                    if birthday_post:
+                        caption, photo = birthday_post
+                        jobs.append((rubric, "anime", caption, photo))
+                    else:
+                        report.append("Аниме-календарь — пропуск: AniList не вернул персонажей с подтверждённой датой рождения.")
                 except Exception as exc:
-                    log.warning("Anime calendar rubric failed", exc_info=True)
-                    report.append("Аниме-календарь — ошибка источника: " + str(exc)[:120])
+                    log.warning("Anime birthday calendar failed: %s", str(exc)[:180], exc_info=True)
+                    report.append("Аниме-календарь — ошибка AniList: " + str(exc)[:120])
             else:
                 report.append("Аниме-календарь — уже опубликовано сегодня.")
 
