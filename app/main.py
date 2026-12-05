@@ -80,7 +80,6 @@ FEEDS = {
         ("Anime Corner", "https://animecorner.me/feed/"),
         # Japanese-language anime and manga news
         ("AnimeAnime.jp (日本語)", "https://animeanime.jp/rss/index.rdf"),
-        ("Comic Natalie (日本語)", "https://natalie.mu/comic/feed/news"),
         ("Crunchyroll News", "https://cr-news-api-service.prd.crunchyrollsvc.com/v1/en-US/rss"),
         ("Tokyo Otaku Mode", "https://otakumode.com/news/feed"),
         ("Otaku News (World)", "https://www.otakunews.com/rss/rss.xml"),
@@ -91,10 +90,8 @@ FEEDS = {
         ("UK Anime Network", "https://uk-anime.net/ukarss"),
         ("The Anime Daily", "https://www.theanimedaily.com/feed/"),
         ("All the Anime", "https://blog.alltheanime.com/feed/"),
-        ("VIZ Blog", "https://www.viz.com/blog/anime/rss"),
         ("Honey's Anime", "https://honeysanime.com/feed/"),
         ("AnimeNation", "https://www.animenation.net/blog/feed/"),
-        ("Random Curiosity", "https://randomc.net/feed/"),
         ("Otaku USA Magazine", "https://otakuusamagazine.com/feed/"),
     ],
     "gaming": [
@@ -1450,7 +1447,7 @@ async def collect_channel(session, key):
                     rss_text = ""
                 article_body = await fetch_article_text(session, link, original_title)
                 source_text = article_body if len(article_body) > len(rss_text) else rss_text
-                if len(plain(source_text)) < 220 or not article_text_matches_title(original_title, source_text):
+                if len(plain(source_text)) < 120 or not article_text_matches_title(original_title, source_text):
                     log.info("Skip article without substantial title-relevant content (%s): %s", key, link)
                     continue
                 editorial = await review_story(
