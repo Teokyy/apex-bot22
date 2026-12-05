@@ -2172,8 +2172,8 @@ async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=Non
                 summary = plain(entry.get("summary") or entry.get("description"))
                 link = clean(entry.get("link", ""))
                 if not link or not title or not pattern.search(title + " " + summary):
-                    if rubric_key and classify_game_rubric(title, summary) != rubric_key:
-                        continue
+                    continue
+                if rubric_key and classify_game_rubric(title, summary) != rubric_key:
                     continue
                 age = entry_age_hours(entry)
                 if age is not None and age > 72:
