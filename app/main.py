@@ -396,6 +396,17 @@ async def translate_ru(session, value):
     log.warning("Translation unavailable; preserving source text: %s", "; ".join(errors)[:500])
     return text
 
+async def translate_ru_required(session, value, *, context=""):
+    """Never let untranslated source text leak into the Russian channels."""
+    original = plain(value)
+    if not original:
+        return ""
+    translated = await translate_ru(session, original)
+    if not is_russian(translated):
+        raise ValueError(f"Russian translation unavailable for {context or 'content'}")
+    return translated
+
+
 def image_url(entry):
     candidates = []
     for group in ("media_content", "media_thumbnail"):
@@ -1453,7 +1464,13 @@ async def collect_channel(session, key):
                         conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
                         continue
                     title = plain(entry.get("title"))
-                    summary = plain(entry.get("summary") or entry.get("description"))
+                    # Some publishers put the full report in content:encoded, not summary.
+                    content_blocks = entry.get("content") or []
+                    content_text = "\\n\\n".join(
+                        plain(block.get("value", "")) for block in content_blocks
+                        if isinstance(block, dict) and block.get("value")
+                    )
+                    summary = content_text or plain(entry.get("summary") or entry.get("description"))
                     score = score_news(key, title, summary)
                     if score or (editorial_ai_configured() and broad_candidate(key, title, summary)):
                         # Broad candidates are not auto-approved; the editorial judge decides their value.
@@ -1475,7 +1492,11 @@ async def collect_channel(session, key):
                     log.info("Skip syndicated duplicate event (%s): %s", key, original_title)
                     conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
                     continue
-                title = await translate_ru(session, original_title)
+                try:
+                    title = await translate_ru_required(session, original_title, context="headline")
+                except Exception as exc:
+                    log.warning("Skip untranslated headline (%s): %s", original_title[:140], str(exc)[:160])
+                    continue
                 # RSS descriptions are often only one-line teasers. Fetch the linked article
                 # before drafting so the post contains the actual reporting and context.
                 # Never trust a long RSS description blindly: some publishers inject newsletters,
@@ -1517,7 +1538,11 @@ async def collect_channel(session, key):
                         conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
                         conn.commit()
                         continue
-                summary = await translate_ru(session, source_text[:5200]) if source_text else ""
+                try:
+                    summary = await translate_ru_required(session, source_text[:5200], context="article body") if source_text else ""
+                except Exception as exc:
+                    log.warning("Skip untranslated article (%s): %s", original_title[:140], str(exc)[:160])
+                    continue
                 anime_extra = await shikimori_recommendation(session, original_title, original_summary) if key == "anime" else ""
                 gaming_extra = await steam_game_info(session, original_title, original_summary) if key == "gaming" else ""
                 # Keep the source title recognizable and add the verified Russian title in brackets.
