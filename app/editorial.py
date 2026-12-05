@@ -1,9 +1,10 @@
 """AI-assisted editorial judgment for NewsMuds.
 
-Uses any OpenAI-compatible Chat Completions endpoint. If credentials are absent,
-the caller can retain its legacy score; this module never pretends that fallback
-heuristics are an AI review.
+Primary provider is used for the publishing decision. A configured secondary
+provider is also queried in shadow mode for comparison and becomes the fallback
+when the primary request fails.
 """
+import asyncio
 import json
 import logging
 import os
@@ -14,6 +15,9 @@ log = logging.getLogger("newsmuds.editorial")
 API_URL = os.getenv("EDITORIAL_API_URL", "https://api.openai.com/v1/chat/completions").strip()
 API_KEY = os.getenv("EDITORIAL_API_KEY", "").strip()
 MODEL = os.getenv("EDITORIAL_MODEL", "gpt-4.1-mini").strip()
+BACKUP_API_URL = os.getenv("EDITORIAL_BACKUP_API_URL", "").strip()
+BACKUP_API_KEY = os.getenv("EDITORIAL_BACKUP_API_KEY", "").strip()
+BACKUP_MODEL = os.getenv("EDITORIAL_BACKUP_MODEL", "").strip()
 MIN_AUTO_PUBLISH_SCORE = max(0, min(100, int(os.getenv("EDITORIAL_MIN_AUTO_PUBLISH_SCORE", "55"))))
 
 SYSTEM_PROMPT = """Ты — строгий выпускающий редактор двух русскоязычных каналов: AniMuds и GameMuds.
@@ -33,6 +37,9 @@ SYSTEM_PROMPT = """Ты — строгий выпускающий редакто
 def configured():
     return bool(API_KEY and API_URL and MODEL)
 
+def backup_configured():
+    return bool(BACKUP_API_KEY and BACKUP_API_URL and BACKUP_MODEL)
+
 def _extract_json(content):
     value = str(content or "").strip()
     value = re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$", "", value, flags=re.I)
@@ -41,42 +48,30 @@ def _extract_json(content):
         raise ValueError("Editorial model did not return a JSON object")
     return json.loads(value[start:end + 1])
 
-async def review_story(session, channel, title, article_text, source_name="", heuristic_score=0):
-    """Return a normalized editorial decision; None means AI review is not configured."""
-    if not configured():
-        return None
-    payload = {
-        "channel": "AniMuds" if channel == "anime" else "GameMuds",
-        "source": source_name,
-        "title": str(title or "")[:500],
-        "article": str(article_text or "")[:6500],
-    }
-    if "generativelanguage.googleapis.com" in API_URL:
-        # Native Gemini generateContent REST API (not OpenAI Chat Completions).
-        url = API_URL
-        if "{model}" in url:
-            url = url.replace("{model}", MODEL)
-        elif "/models/" not in url:
-            url = url.rstrip("/") + f"/models/{MODEL}:generateContent"
+async def _request_review(session, provider, url, key, model, payload):
+    if "generativelanguage.googleapis.com" in url:
+        endpoint = url.replace("{model}", model) if "{model}" in url else url
+        if "/models/" not in endpoint:
+            endpoint = endpoint.rstrip("/") + f"/models/{model}:generateContent"
         request = {
             "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
             "contents": [{"role": "user", "parts": [{"text": json.dumps(payload, ensure_ascii=False)}]}],
-            "generationConfig": {
-                "temperature": 0.1,
-                "responseMimeType": "application/json",
-            },
+            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
         }
-        headers = {"X-goog-api-key": API_KEY, "Content-Type": "application/json"}
-        async with session.post(url, json=request, headers=headers, timeout=60) as response:
+        headers = {"X-goog-api-key": key, "Content-Type": "application/json"}
+        async with session.post(endpoint, json=request, headers=headers, timeout=60) as response:
             response.raise_for_status()
             data = await response.json(content_type=None)
+        candidates = data.get("candidates") or []
+        if not candidates:
+            raise ValueError(f"{provider} returned no candidates")
         content = "".join(
             part.get("text", "")
-            for part in data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            for part in candidates[0].get("content", {}).get("parts", [])
         )
     else:
         request = {
-            "model": MODEL,
+            "model": model,
             "temperature": 0.1,
             "response_format": {"type": "json_object"},
             "messages": [
@@ -84,16 +79,13 @@ async def review_story(session, channel, title, article_text, source_name="", he
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
             ],
         }
-        headers = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
-        async with session.post(API_URL, json=request, headers=headers, timeout=60) as response:
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        async with session.post(url, json=request, headers=headers, timeout=60) as response:
             response.raise_for_status()
             data = await response.json(content_type=None)
         content = data["choices"][0]["message"]["content"]
     result = _extract_json(content)
     score = max(0, min(100, int(float(result.get("score", 0)))))
-    tier = str(result.get("tier", "D")).upper()
-    if tier not in {"S", "A", "B", "C", "D"}:
-        tier = "D"
     kind = str(result.get("content_type", "other")).lower()
     if kind not in {"news", "opinion", "review", "guide", "rumor", "advertisement", "other"}:
         kind = "other"
@@ -104,6 +96,8 @@ async def review_story(session, channel, title, article_text, source_name="", he
         score = min(score, 54)
     tier = "S" if score >= 90 else "A" if score >= 75 else "B" if score >= 55 else "C" if score >= 35 else "D"
     return {
+        "provider": provider,
+        "model": model,
         "score": score,
         "tier": tier,
         "content_type": kind,
@@ -112,3 +106,57 @@ async def review_story(session, channel, title, article_text, source_name="", he
         "confidence": max(0.0, min(1.0, float(result.get("confidence", 0.0)))),
         "is_factual_news": factual,
     }
+
+async def review_story(session, channel, title, article_text, source_name="", heuristic_score=0):
+    """Return primary decision; shadow-compare backup and use it if primary fails."""
+    if not configured() and not backup_configured():
+        return None
+    payload = {
+        "channel": "AniMuds" if channel == "anime" else "GameMuds",
+        "source": source_name,
+        "title": str(title or "")[:500],
+        "article": str(article_text or "")[:6500],
+    }
+    primary_task = None
+    backup_task = None
+    if configured():
+        primary_task = asyncio.create_task(_request_review(
+            session, "primary", API_URL, API_KEY, MODEL, payload
+        ))
+    if backup_configured():
+        backup_task = asyncio.create_task(_request_review(
+            session, "backup", BACKUP_API_URL, BACKUP_API_KEY, BACKUP_MODEL, payload
+        ))
+
+    primary_result = backup_result = None
+    primary_error = backup_error = None
+    if primary_task:
+        try:
+            primary_result = await primary_task
+        except Exception as exc:
+            primary_error = exc
+            log.warning("Editorial primary provider failed: %s", exc)
+    if backup_task:
+        try:
+            backup_result = await backup_task
+        except Exception as exc:
+            backup_error = exc
+            log.warning("Editorial backup provider failed: %s", exc)
+
+    if primary_result and backup_result:
+        log.info(
+            "Editorial provider comparison: primary=%s/%s/%s backup=%s/%s/%s delta=%+d",
+            primary_result["score"], primary_result["content_type"], primary_result["tier"],
+            backup_result["score"], backup_result["content_type"], backup_result["tier"],
+            backup_result["score"] - primary_result["score"],
+        )
+    if primary_result:
+        return primary_result
+    if backup_result:
+        log.warning("Editorial decision uses backup provider after primary failure")
+        return backup_result
+    if primary_error:
+        raise primary_error
+    if backup_error:
+        raise backup_error
+    return None
