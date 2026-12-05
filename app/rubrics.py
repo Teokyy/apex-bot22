@@ -52,3 +52,13 @@ def classify_game_rubric(title, summary=""):
 
 def matches_game_rubric(rubric_key, title, summary=""):
     return classify_game_rubric(title, summary) == rubric_key
+
+
+_ANNIVERSARY_CUES = re.compile(
+    r"\\b(anniversary|years? ago|on this day|this day in)\\b|"
+    r"годовщин|лет назад|в этот день|сегодня исполняется \\d+ лет", re.I)
+
+
+def is_anniversary_material(title, summary=""):
+    """Require explicit retrospective/anniversary language; announcements alone do not qualify."""
+    return bool(_ANNIVERSARY_CUES.search(f"{title or ''} {summary or ''}"))
