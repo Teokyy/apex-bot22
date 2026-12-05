@@ -627,7 +627,7 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
                 # Never truncate the Telegraph CTA: Telegram's 1024-char photo caption
                 # limit previously cut the article link off the end of long captions.
                 log.warning("Caption exceeds Telegram photo limit (%d); preserving Telegraph CTA", len(caption))
-                article_cta = re.search(r'<a\\s+href="https?://[^"]+"[^>]*>Читать полный материал</a>', caption)
+                article_cta = re.search(r'<a\s+href="https?://[^"]+"[^>]*>Читать полный материал</a>', caption)
                 cta_html = article_cta.group(0) if article_cta else ""
                 title_match = re.search(r"<b>.*?</b>", caption, re.S)
                 compact_parts = []
