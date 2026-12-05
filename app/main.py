@@ -121,12 +121,9 @@ FEEDS = {
         # PC hardware, chips, GPUs and practical PC-building coverage
         ("Tom's Hardware", "https://www.tomshardware.com/feeds/all"),
         ("TechPowerUp", "https://www.techpowerup.com/rss/news"),
-        ("VideoCardz", "https://videocardz.com/feed"),
         ("TechSpot", "https://www.techspot.com/backend.xml"),
         ("Wccftech", "https://wccftech.com/feed/"),
         ("The Verge - Gaming", "https://www.theverge.com/rss/games/index.xml"),
-        ("The Guardian - Games", "https://www.theguardian.com/games/rss"),
-        ("GOG News", "https://www.gog.com/news.rss"),
         ("PlayStation Blog", "https://blog.playstation.com/feed/"),
         ("Nintendo Everything", "https://nintendoeverything.com/feed/"),
         ("Gematsu - Japanese releases", "https://www.gematsu.com/feed"),
@@ -137,7 +134,6 @@ FEEDS = {
         ("AnandTech", "https://www.anandtech.com/rss/"),
         ("ServeTheHome", "https://www.servethehome.com/feed/"),
         ("Phoronix", "https://www.phoronix.com/rss.php"),
-        ("The Register - Hardware", "https://www.theregister.com/hardware/headlines.atom"),
     ],
 }
 ANIME_INCLUDE = re.compile(r"\b(anime|manga|manhwa|manhua|tv anime|anime film|anime movie|season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|release date|airs|airing|debut|trailer|teaser|pv\b|promo|new video|cast|staff|visual|key visual|theme song|opening theme|ending theme|final chapter|serialization|serialized|manga creator|hiatus|returns to|resumes|volume \d+|film reveals|movie reveals)\b|announc\w*|adapt\w*|premier\w*|アニメ|漫画|マンガ|放送|公開|発表|制作|第[二三四五六七八九十0-9]+期|予告|キャスト|声優|ビジュアル|主題歌|最終回|連載|休載|再開", re.I)
