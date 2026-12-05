@@ -14,6 +14,7 @@ from html.parser import HTMLParser
 import aiohttp
 import feedparser
 from app.editorial import review_story, configured as editorial_ai_configured, MIN_AUTO_PUBLISH_SCORE
+from app.rubrics import classify_game_rubric
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -2156,7 +2157,7 @@ async def test_rubrics(message):
 
 RUBRIC_PUBLISH_LOCK = asyncio.Lock()
 
-async def _rubric_rss_item(session, pattern, channel_key="anime"):
+async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=None):
     """Return one recent, source-backed RSS item; fetch feeds concurrently with hard HTTP timeouts."""
     async def load_feed(source, feed_url):
         try:
@@ -2171,6 +2172,8 @@ async def _rubric_rss_item(session, pattern, channel_key="anime"):
                 summary = plain(entry.get("summary") or entry.get("description"))
                 link = clean(entry.get("link", ""))
                 if not link or not title or not pattern.search(title + " " + summary):
+                    if rubric_key and classify_game_rubric(title, summary) != rubric_key:
+                        continue
                     continue
                 age = entry_age_hours(entry)
                 if age is not None and age > 72:
@@ -2423,7 +2426,7 @@ async def publish_all_rubrics(message):
                     report.append(heading + " — уже опубликовано сегодня.")
                     continue
                 try:
-                    item = await _rubric_rss_item(session, pattern, channel_key="gaming")
+                    item = await _rubric_rss_item(session, pattern, channel_key="gaming", rubric_key=rubric)
                     if item:
                         source, entry, title, summary, link = item
                         body = (f"🎮 <b>{html.escape(heading.upper())}</b>\n\n"
