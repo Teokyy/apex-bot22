@@ -55,8 +55,8 @@ def matches_game_rubric(rubric_key, title, summary=""):
 
 
 _ANNIVERSARY_CUES = re.compile(
-    r"\\b(anniversary|years? ago|on this day|this day in)\\b|"
-    r"годовщин|лет назад|в этот день|сегодня исполняется \\d+ лет", re.I)
+    r"\b(anniversary|years? ago|on this day|this day in)\b|"
+    r"годовщин|лет назад|в этот день|сегодня исполняется \d+ лет", re.I)
 
 
 def is_anniversary_material(title, summary=""):
