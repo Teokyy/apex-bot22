@@ -2199,7 +2199,7 @@ async def test_rubrics(message):
 RUBRIC_PUBLISH_LOCK = asyncio.Lock()
 
 async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=None, anniversary_only=False, excluded_links=None):
-    """Return one recent, source-backed RSS item; fetch feeds concurrently with hard HTTP timeouts."""
+    """Return the first fully verified recent RSS story, trying alternatives when one page is unusable."""
     async def load_feed(source, feed_url):
         try:
             timeout = aiohttp.ClientTimeout(total=12, connect=5)
@@ -2226,30 +2226,43 @@ async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=Non
                 found.append((age if age is not None else 9999, source, entry, title, summary, link))
             return found
         except Exception as exc:
-            log.debug("Rubric RSS source failed: %s (%s)", source, exc)
+            log.warning("Rubric RSS source unavailable: %s (%s)", source, str(exc)[:180])
             return []
 
     batches = await asyncio.gather(*(load_feed(source, url) for source, url in FEEDS[channel_key]))
     candidates = [item for batch in batches for item in batch]
     candidates.sort(key=lambda x: x[0])
-    if not candidates:
-        return None
-    _, source, entry, title, summary, link = candidates[0]
-    if excluded_links is not None:
-        excluded_links.add(link)
-    # The RSS teaser is not the article: retrieve the source page before drafting.
-    rss_text = "" if PROMO_TEXT.search(plain(summary)) else plain(summary)
-    if not article_text_matches_title(title, rss_text):
-        rss_text = ""
-    body = await fetch_article_text(session, link, title)
-    if len(body) > len(rss_text):
-        rss_text = body
-    if len(rss_text) < 220 or not article_text_matches_title(title, rss_text):
-        return None
-    summary = rss_text
-    translated_title = await translate_ru(session, title)
-    translated_summary = await translate_ru(session, summary[:3500]) if summary else ""
-    return source, entry, translated_title, translated_summary, link
+
+    # Do not stop at the newest headline: syndicated feeds often contain pages whose
+    # article body is blocked, too short, or unrelated. Try the next candidate instead.
+    attempted = set()
+    for _, source, entry, title, summary, link in candidates:
+        if link in attempted or (excluded_links and link in excluded_links):
+            continue
+        attempted.add(link)
+        rss_text = "" if PROMO_TEXT.search(plain(summary)) else plain(summary)
+        if not article_text_matches_title(title, rss_text):
+            rss_text = ""
+        try:
+            body = await fetch_article_text(session, link, title)
+        except Exception as exc:
+            log.debug("Rubric article fetch failed: %s (%s)", link, str(exc)[:160])
+            body = ""
+        article = body if len(body) > len(rss_text) else rss_text
+        if len(article) < 220 or not article_text_matches_title(title, article):
+            continue
+
+        translated_title = await translate_ru(session, title)
+        translated_summary = await translate_ru(session, article[:3500])
+        if not translated_title or not translated_summary:
+            continue
+        if excluded_links is not None:
+            excluded_links.add(link)
+        return source, entry, translated_title, translated_summary, link
+
+    log.info("No fully verified candidate for rubric=%s channel=%s; checked %d candidates",
+             rubric_key or "anime", channel_key, len(attempted))
+    return None
 
 async def _rubric_ranked_post(session, now):
     async with session.get("https://shikimori.one/api/animes",
