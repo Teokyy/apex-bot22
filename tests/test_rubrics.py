@@ -1,6 +1,6 @@
 import unittest
 
-from app.rubrics import classify_game_rubric, matches_game_rubric
+from app.rubrics import classify_game_rubric, matches_game_rubric, is_anniversary_material
 
 
 class GameRubricTests(unittest.TestCase):
@@ -21,6 +21,17 @@ class GameRubricTests(unittest.TestCase):
 
     def test_esports_is_separate(self):
         self.assertEqual(classify_game_rubric("CS2 tournament grand final schedule"), "esports")
+
+    def test_new_tv_adaptation_is_not_a_this_day_anniversary(self):
+        self.assertFalse(is_anniversary_material(
+            "Manga receives a TV anime adaptation announcement",
+            "The production committee confirmed the new series."
+        ))
+
+    def test_explicit_anniversary_can_enter_this_day_rubric(self):
+        self.assertTrue(is_anniversary_material(
+            "On this day in anime: series premiered 20 years ago"
+        ))
 
     def test_opinion_without_event_is_not_forced_into_rubric(self):
         self.assertIsNone(classify_game_rubric("Why I think this game is overrated"))
