@@ -93,14 +93,9 @@ FEEDS = {
         ("Honey's Anime", "https://honeysanime.com/feed/"),
         ("AnimeNation", "https://www.animenation.net/blog/feed/"),
         ("Otaku USA Magazine", "https://otakuusamagazine.com/feed/"),
-        ("Manga Mogura RE", "https://mangamogurareport.com/feed/"),
-        ("Manga Alerts", "https://mangaalerts.com/feed/"),
         ("Anime News Network - Industry", "https://www.animenewsnetwork.com/news/rss.xml"),
         ("J-List News", "https://blog.jlist.com/feed/"),
         ("SoraNews24", "https://soranews24.com/feed/"),
-        ("Japan Anime News", "https://www.japan-animenews.com/feed/"),
-        ("The Fandom Post", "https://www.fandompost.com/feed/"),
-        ("Manga Planet", "https://mangaplanet.com/feed/"),
     ],
     "gaming": [
         ("Gematsu", "https://www.gematsu.com/feed"),
@@ -1461,7 +1456,7 @@ async def collect_channel(session, key):
                         conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
                 return found
             except Exception:
-                log.warning("RSS source failed: %s", source, exc_info=True)
+                log.warning("RSS source failed: %s (%s)", source, str(exc)[:180])
                 return []
         batches = await asyncio.gather(*(load_source(source, feed_url) for source, feed_url in FEEDS[key]))
         candidates = [item for batch in batches for item in batch]
