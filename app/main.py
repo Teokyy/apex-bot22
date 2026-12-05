@@ -305,17 +305,55 @@ async def google_translate(session, text):
         raise ValueError("Google Translate did not return Russian text")
     return translated
 
+def mymemory_source_language(text):
+    # MyMemory requires an explicit source language. Detect scripts where possible;
+    # use English only as a fallback for Latin-script sources.
+    if re.search(r"[\u3040-\u30ff]", text):
+        return "ja"
+    if re.search(r"[\u4e00-\u9fff]", text):
+        return "zh-CN"
+    if re.search(r"[\uac00-\ud7af]", text):
+        return "ko"
+    if re.search(r"[\u0600-\u06ff]", text):
+        return "ar"
+    if re.search(r"[\u0400-\u04ff]", text):
+        return "ru"
+    return "en"
+
+def split_utf8_chunks(text, max_bytes=450):
+    chunks, current = [], ""
+    for word in text.split():
+        candidate = (current + " " + word).strip()
+        if len(candidate.encode("utf-8")) <= max_bytes:
+            current = candidate
+            continue
+        if current:
+            chunks.append(current)
+        piece = ""
+        for char in word:
+            if len((piece + char).encode("utf-8")) > max_bytes:
+                chunks.append(piece)
+                piece = char
+            else:
+                piece += char
+        current = piece
+    if current:
+        chunks.append(current)
+    return chunks
+
 async def mymemory_translate(session, text):
-    source_lang = "ja" if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", text) else "en"
-    chunks = [text[i:i + 450] for i in range(0, len(text), 450)]
+    source_lang = mymemory_source_language(text)
+    chunks = split_utf8_chunks(text)
     result = []
     for chunk in chunks:
         async with session.get("https://api.mymemory.translated.net/get", params={"q": chunk, "langpair": f"{source_lang}|ru"}, headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
             response.raise_for_status()
             data = await response.json(content_type=None)
+        status = int(data.get("responseStatus", 0))
         translated = html.unescape(data.get("responseData", {}).get("translatedText", "")).strip()
-        if not translated or int(data.get("responseStatus", 0)) != 200:
-            raise ValueError("MyMemory translation failed")
+        details = str(data.get("responseDetails") or translated).upper()
+        if status != 200 or not translated or "INVALID SOURCE LANGUAGE" in details or "PLEASE SELECT TWO DISTINCT LANGUAGES" in details:
+            raise ValueError("MyMemory translation failed: " + details[:180])
         result.append(translated)
     return " ".join(result)
 
@@ -2502,6 +2540,9 @@ async def test_translation(message):
     sample = "The second season of the anime has been officially announced. A new trailer reveals the October 2027 premiere."
     try:
         async with aiohttp.ClientSession() as session: result = await translate_ru(session, sample)
+        if not is_russian(result):
+            await message.answer("<b>Проверка перевода:</b> переводчики не вернули русский текст. Исходный текст сохранён; подробности смотри в логах сервиса.")
+            return
         await message.answer("<b>Проверка перевода:</b>\n" + html.escape(result))
     except Exception as exc:
         log.exception("Translation test failed")
