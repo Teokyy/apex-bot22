@@ -643,6 +643,23 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
     article_url = ""
     channel_key = "anime" if channel == CHANNELS.get("anime") else "gaming"
     article_body = str(full_text or "").strip()
+    # Source URL is the stable identity shared by ordinary queue publishing and rubric batches.
+    if source_url:
+        conn = db()
+        try:
+            conn.execute("""CREATE TABLE IF NOT EXISTS telegram_publications (
+                source_url TEXT PRIMARY KEY, channel TEXT NOT NULL, posted_at TEXT NOT NULL
+            )""")
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO telegram_publications(source_url,channel,posted_at) VALUES (?,?,?)",
+                (source_url, channel_key, datetime.now(timezone.utc).isoformat())
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                log.warning("Telegram duplicate suppressed (%s): %s", channel_key, source_url)
+                return
+        finally:
+            conn.close()
     if session and len(plain(article_body)) > 160:
         try:
             title_match = re.search(r"<b>(.*?)</b>", caption, re.S)
@@ -2479,6 +2496,7 @@ async def publish_all_rubrics(message):
                 report.append("Лента новостей — уже опубликовано сегодня.")
 
             # GameMuds: independent editorial rubrics backed by gaming RSS and store APIs.
+            used_game_rubric_links = set()
             game_rubrics = [
                 ("gaming_news", "Главное в игровой индустрии", re.compile(
                     r"announc|reveal|unveil|release date|launch|shut.?down|acquisition|layoff|delay|cancel|анонс|представил|дата выхода|закры|увольнен|перенос|отмен", re.I)),
@@ -2498,9 +2516,13 @@ async def publish_all_rubrics(message):
                     report.append(heading + " — уже опубликовано сегодня.")
                     continue
                 try:
-                    item = await _rubric_rss_item(session, pattern, channel_key="gaming", rubric_key=rubric)
+                    item = await _rubric_rss_item(
+                        session, pattern, channel_key="gaming", rubric_key=rubric,
+                        excluded_links=used_game_rubric_links
+                    )
                     if item:
                         source, entry, title, summary, link = item
+                        used_game_rubric_links.add(link)
                         body = (f"🎮 <b>{html.escape(heading.upper())}</b>\n\n"
                                 f"<b>{html.escape(title[:220])}</b>\n\n"
                                 f"{html.escape(summary[:1000] or 'Подробности события — в первоисточнике.')}\n\n"
@@ -2547,7 +2569,21 @@ async def publish_all_rubrics(message):
                         await status_message.edit_text(f"Публикую материалы: {index}/{len(jobs)} · {rubric}")
                     except Exception:
                         pass
-                    await publish_editorial(message.bot, CHANNELS[channel_key], caption, photo=photo, session=session)
+                    source_match = re.search(
+                        r'<a\s+href="(https?://[^"]+)"[^>]*>(?:Читать первоисточник|Первоисточник|Источник: [^<]+)</a>',
+                        caption, re.I
+                    )
+                    rubric_source_url = html.unescape(source_match.group(1)) if source_match else ""
+                    # Discussion prompts, polls and weekend engagement posts are not news.
+                    title_match = re.search(r"<b>(.*?)</b>", caption, re.S)
+                    rubric_title = plain(title_match.group(1)) if title_match else plain(caption)[:180]
+                    if re.search(r"\b(topic for discussion|talking point|what are you playing|weekend discussion|community question|poll)\b|тема для обсуждения|во что вы играете|вопрос к сообществу|опрос", rubric_title, re.I):
+                        report.append(rubric + " — пропуск: материал является темой для обсуждения, а не новостью.")
+                        continue
+                    await publish_editorial(
+                        message.bot, CHANNELS[channel_key], caption, photo=photo,
+                        session=session, source_url=rubric_source_url
+                    )
                     conn = db()
                     try:
                         conn.execute("INSERT OR IGNORE INTO rubric_publications VALUES (?,?,?)",
