@@ -51,20 +51,44 @@ async def review_story(session, channel, title, article_text, source_name="", he
         "title": str(title or "")[:500],
         "article": str(article_text or "")[:6500],
     }
-    request = {
-        "model": MODEL,
-        "temperature": 0.1,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-        ],
-    }
-    headers = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
-    async with session.post(API_URL, json=request, headers=headers, timeout=60) as response:
-        response.raise_for_status()
-        data = await response.json(content_type=None)
-    content = data["choices"][0]["message"]["content"]
+    if "generativelanguage.googleapis.com" in API_URL:
+        # Native Gemini generateContent REST API (not OpenAI Chat Completions).
+        url = API_URL
+        if "{model}" in url:
+            url = url.replace("{model}", MODEL)
+        elif "/models/" not in url:
+            url = url.rstrip("/") + f"/models/{MODEL}:generateContent"
+        request = {
+            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": json.dumps(payload, ensure_ascii=False)}]}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "responseMimeType": "application/json",
+            },
+        }
+        headers = {"X-goog-api-key": API_KEY, "Content-Type": "application/json"}
+        async with session.post(url, json=request, headers=headers, timeout=60) as response:
+            response.raise_for_status()
+            data = await response.json(content_type=None)
+        content = "".join(
+            part.get("text", "")
+            for part in data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        )
+    else:
+        request = {
+            "model": MODEL,
+            "temperature": 0.1,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+            ],
+        }
+        headers = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
+        async with session.post(API_URL, json=request, headers=headers, timeout=60) as response:
+            response.raise_for_status()
+            data = await response.json(content_type=None)
+        content = data["choices"][0]["message"]["content"]
     result = _extract_json(content)
     score = max(0, min(100, int(float(result.get("score", 0)))))
     tier = str(result.get("tier", "D")).upper()
