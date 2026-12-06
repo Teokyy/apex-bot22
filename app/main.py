@@ -14,6 +14,7 @@ from html.parser import HTMLParser
 
 import aiohttp
 import feedparser
+import trafilatura
 from app.editorial import review_story, translate_to_russian, configured as editorial_ai_configured, MIN_AUTO_PUBLISH_SCORE
 from app.rubrics import classify_game_rubric, is_anniversary_material
 from aiogram import Bot, Dispatcher
@@ -551,19 +552,34 @@ async def fetch_article_text(session, link, title=""):
             if response.status >= 400:
                 return ""
             page = await response.text(errors="ignore")
-        parser = ArticleTextParser()
-        parser.feed(page)
-        # Prefer paragraphs inside semantic article/main containers. Only use
-        # whole-page fallback when the publisher provides no semantic wrapper.
-        semantic_parts = [paragraph for paragraph, in_article in parser.parts if in_article]
-        candidate_parts = semantic_parts if semantic_parts else [paragraph for paragraph, _ in parser.parts]
-        paragraphs = [
-            paragraph for paragraph in candidate_parts
+        # Trafilatura understands publisher-specific article structure and is
+        # more reliable than scraping every paragraph from the whole page.
+        extracted = trafilatura.extract(
+            page, include_comments=False, include_tables=False,
+            favor_precision=True, deduplicate=True,
+        ) or ""
+        extracted_parts = [plain(part) for part in re.split(r"\\n+", extracted) if len(plain(part)) >= 45]
+        extracted_parts = [
+            paragraph for paragraph in extracted_parts
             if not PROMO_TEXT.search(paragraph)
             and not is_author_bio(paragraph)
             and not re.search(r"cookie preferences|privacy policy|terms of use|all rights reserved", paragraph, re.I)
         ]
-        text_value = "\n\n".join(paragraphs)
+        text_value = "\n\n".join(extracted_parts)
+        if len(text_value) < 450:
+            parser = ArticleTextParser()
+            parser.feed(page)
+            # Prefer paragraphs inside semantic article/main containers. Only use
+            # whole-page fallback when the publisher provides no semantic wrapper.
+            semantic_parts = [paragraph for paragraph, in_article in parser.parts if in_article]
+            candidate_parts = semantic_parts if semantic_parts else [paragraph for paragraph, _ in parser.parts]
+            paragraphs = [
+                paragraph for paragraph in candidate_parts
+                if not PROMO_TEXT.search(paragraph)
+                and not is_author_bio(paragraph)
+                and not re.search(r"cookie preferences|privacy policy|terms of use|all rights reserved", paragraph, re.I)
+            ]
+            text_value = "\n\n".join(paragraphs)
         if len(text_value) < 450 or not article_text_matches_title(title, text_value):
             return ""
         return text_value[:7000]
