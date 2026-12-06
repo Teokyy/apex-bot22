@@ -389,6 +389,7 @@ async def mymemory_translate(session, text):
 
 _TRANSLATION_CACHE = {}
 _TRANSLATION_PROVIDER_COOLDOWN = {}
+PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS = max(300, int(os.getenv("PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS", "1800")))
 _TRANSLATION_SEMAPHORE = asyncio.Semaphore(2)
 
 async def translate_ru(session, value):
@@ -425,7 +426,7 @@ async def translate_ru(session, value):
                 errors.append(provider_name + ": " + message)
                 if "429" in message or "Too Many Requests" in message or "quota" in message.lower():
                     _TRANSLATION_PROVIDER_COOLDOWN[provider_name] = now + 300
-                    log.warning("%s paused for 5 minutes after rate limiting", provider_name)
+                    log.warning("%s paused after rate limiting", provider_name)
         # AI fallback is deliberately inside the same semaphore.
         try:
             translated = await translate_to_russian(session, text[:5000])
