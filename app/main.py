@@ -516,7 +516,7 @@ def is_author_bio(paragraph):
     # Short author-card paragraphs often list several previous publications/employers.
     career_terms = len(re.findall(
         r"\b(?:editor|writer|journalist|freelance|worked|published|career|experience|"
-        r"редактор|автор|журналист|фриланс|работал|публикац|опыт)\\w*\b",
+        r"редактор|автор|журналист|фриланс|работал|публикац|опыт)\w*\b",
         text, re.I
     ))
     return len(text) > 180 and career_terms >= 3
