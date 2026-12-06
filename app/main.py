@@ -1645,6 +1645,11 @@ async def collect_channel(session, key):
                 editorial = await review_story(
                     session, key, original_title, source_text, source_name=source, heuristic_score=score
                 ) if source_text else None
+                if editorial and editorial.get("provider") == "unavailable":
+                    # Provider outages are not editorial rejections. Leave the URL unseen
+                    # and stop this batch so the next cycle can retry after cooldown.
+                    log.warning("Editorial providers unavailable; preserving remaining %s candidates for retry", key)
+                    break
                 if editorial:
                     score = editorial["score"]
                     if editorial["tier"] in {"C", "D"} or score < MIN_AUTO_PUBLISH_SCORE:
