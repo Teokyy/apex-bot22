@@ -833,17 +833,17 @@ def score_news(channel, title, summary):
         rubric = classify_game_rubric(title, summary)
         specialized = {
             "gaming_market": (
-                r"\\b(price|pricing|cost|subscription|sales|revenue|market share|layoffs?|"
-                r"acquisition|merger|bankruptcy)\\b|цен[аыу]|стоимост|подписк|продаж|"
+                r"\b(price|pricing|cost|subscription|sales|revenue|market share|layoffs?|"
+                r"acquisition|merger|bankruptcy)\b|цен[аыу]|стоимост|подписк|продаж|"
                 r"выручк|увольнен|сокращени|поглощени|слияни|банкротств", 52),
             "gaming_creators": (
-                r"\\b(streamer|youtuber|youtube|twitch|podcast|interview|content creator)\\b|"
+                r"\b(streamer|youtuber|youtube|twitch|podcast|interview|content creator)\b|"
                 r"стример|блогер|ютуб|подкаст|интервью", 46),
             "gaming_culture": (
-                r"\\b(viral|meme|cosplay|speedrun|world record|modding|fan project)\\b|"
+                r"\b(viral|meme|cosplay|speedrun|world record|modding|fan project)\b|"
                 r"вирусн|мем|косплей|спидран|миров.{0,8}рекорд|фанатск", 44),
             "gaming_deals": (
-                r"\\b(free to keep|giveaway|free weekend|discount|sale|price cut)\\b|"
+                r"\b(free to keep|giveaway|free weekend|discount|sale|price cut)\b|"
                 r"раздач|скидк|распродаж|бесплатн", 50),
         }
         if rubric in specialized:
@@ -852,14 +852,14 @@ def score_news(channel, title, summary):
                 return 0
             # Exclude creator self-promotion and generic opinion pieces.
             if rubric == "gaming_creators" and re.search(
-                r"\\b(sponsored|sponsor|promo code|subscribe to my|my channel)\\b|"
+                r"\b(sponsored|sponsor|promo code|subscribe to my|my channel)\b|"
                 r"рекламн|промокод|подписывайтесь на мой", text, re.I
             ):
                 return 0
             score = base_score
             if GAME_STUDIOS.search(text): score += 12
             if GAME_FRANCHISES.search(text): score += 10
-            if re.search(r"\\b(reportedly|allegedly|rumou?r|leak|unconfirmed)\\b|слух|утечк|неподтвержден", text, re.I):
+            if re.search(r"\b(reportedly|allegedly|rumou?r|leak|unconfirmed)\b|слух|утечк|неподтвержден", text, re.I):
                 score -= 18
             return max(0, min(100, score))
 
