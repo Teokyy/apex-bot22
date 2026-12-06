@@ -108,116 +108,42 @@ async def _request_review(session, provider, url, key, model, payload):
     }
 
 async def review_story(session, channel, title, article_text, source_name="", heuristic_score=0):
-    """Return primary decision; shadow-compare backup and use it if primary fails."""
-    if not configured() and not backup_configured():
-        return None
+    """Use one editorial provider at a time; fail closed when both are rate-limited."""
     payload = {
         "channel": "AniMuds" if channel == "anime" else "GameMuds",
         "source": source_name,
         "title": str(title or "")[:500],
         "article": str(article_text or "")[:6500],
     }
-    primary_task = None
-    backup_task = None
-    if configured():
-        primary_task = asyncio.create_task(_request_review(
-            session, "primary", API_URL, API_KEY, MODEL, payload
-        ))
-    if backup_configured():
-        backup_task = asyncio.create_task(_request_review(
-            session, "backup", BACKUP_API_URL, BACKUP_API_KEY, BACKUP_MODEL, payload
-        ))
-
-    primary_result = backup_result = None
-    primary_error = backup_error = None
-    if primary_task:
-        try:
-            primary_result = await primary_task
-        except Exception as exc:
-            primary_error = exc
-            log.warning("Editorial primary provider failed: %s", exc)
-    if backup_task:
-        try:
-            backup_result = await backup_task
-        except Exception as exc:
-            backup_error = exc
-            log.warning("Editorial backup provider failed: %s", exc)
-
-    if primary_result and backup_result:
-        log.info(
-            "Editorial provider comparison: primary=%s/%s/%s backup=%s/%s/%s delta=%+d",
-            primary_result["score"], primary_result["content_type"], primary_result["tier"],
-            backup_result["score"], backup_result["content_type"], backup_result["tier"],
-            backup_result["score"] - primary_result["score"],
-        )
-    if primary_result:
-        return primary_result
-    if backup_result:
-        log.warning("Editorial decision uses backup provider after primary failure")
-        return backup_result
-    if primary_error:
-        raise primary_error
-    if backup_error:
-        raise backup_error
-    return None
-
-
-TRANSLATION_SYSTEM_PROMPT = """Ты профессиональный переводчик новостного медиа. Переведи предоставленный текст на естественный русский язык.
-Сохраняй все факты, имена, названия, даты, числа, цитаты и смысл. Ничего не добавляй и не сокращай.
-Не пересказывай и не комментируй. Верни только перевод без вступления и пояснений."""
- 
-async def _request_translation(session, url, key, model, text):
-    payload = {"text": text}
-    if "generativelanguage.googleapis.com" in url:
-        endpoint = url.replace("{model}", model) if "{model}" in url else url
-        if "/models/" not in endpoint:
-            endpoint = endpoint.rstrip("/") + f"/models/{model}:generateContent"
-        request = {
-            "systemInstruction": {"parts": [{"text": TRANSLATION_SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": [{"text": text}]}],
-            "generationConfig": {"temperature": 0.1},
-        }
-        async with session.post(endpoint, json=request, headers={"X-goog-api-key": key, "Content-Type": "application/json"}, timeout=60) as response:
-            response.raise_for_status()
-            data = await response.json(content_type=None)
-        candidates = data.get("candidates") or []
-        if not candidates:
-            raise ValueError("Translation model returned no candidates")
-        result = "".join(part.get("text", "") for part in candidates[0].get("content", {}).get("parts", []))
-    else:
-        request = {
-            "model": model,
-            "temperature": 0.1,
-            "messages": [
-                {"role": "system", "content": TRANSLATION_SYSTEM_PROMPT},
-                {"role": "user", "content": text},
-            ],
-        }
-        async with session.post(url, json=request, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, timeout=60) as response:
-            response.raise_for_status()
-            data = await response.json(content_type=None)
-        result = data["choices"][0]["message"]["content"]
-    result = str(result or "").strip()
-    if not result:
-        raise ValueError("Translation model returned empty text")
-    return result
-
-async def translate_to_russian(session, text):
-    """Translate using configured editorial AI providers when public translators fail."""
-    errors = []
     providers = []
     if configured():
         providers.append(("primary", API_URL, API_KEY, MODEL))
     if backup_configured():
         providers.append(("backup", BACKUP_API_URL, BACKUP_API_KEY, BACKUP_MODEL))
-    for name, url, key, model in providers:
+    if not providers:
+        return None
+
+    errors = []
+    for provider, url, key, model in providers:
         try:
-            translated = await _request_translation(session, url, key, model, str(text or "")[:5000])
-            log.info("AI translation succeeded via %s provider", name)
-            return translated
+            result = await _request_review(session, provider, url, key, model, payload)
+            if provider == "backup":
+                log.warning("Editorial decision uses backup provider after primary failure")
+            return result
         except Exception as exc:
-            errors.append(f"{name}: {exc}")
-            log.warning("AI translation %s provider failed: %s", name, exc)
-    if errors:
-        raise RuntimeError("AI translation unavailable: " + "; ".join(errors)[:400])
-    raise RuntimeError("No AI translation provider is configured")
+            errors.append(f"{provider}: {exc}")
+            log.warning("Editorial %s provider failed: %s", provider, exc)
+
+    # Never bypass editorial review just because providers are unavailable.
+    log.error("Editorial review unavailable; holding story: %s", "; ".join(errors)[:500])
+    return {
+        "provider": "unavailable",
+        "model": "",
+        "score": 0,
+        "tier": "D",
+        "content_type": "other",
+        "rubric": "Проверка недоступна",
+        "reason": "Автоматическая редакторская проверка недоступна; публикация заблокирована",
+        "confidence": 0.0,
+        "is_factual_news": False,
+    }
