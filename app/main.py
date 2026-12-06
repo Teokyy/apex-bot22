@@ -1623,8 +1623,8 @@ async def collect_channel(session, key):
                 try:
                     title = await translate_ru_required(session, original_title, context="headline")
                 except Exception as exc:
-                    log.warning("Skip untranslated headline (%s): %s", original_title[:140], str(exc)[:160])
-                    continue
+                    log.warning("Translation unavailable; preserving remaining %s candidates for retry: %s", key, str(exc)[:160])
+                    break
                 # RSS descriptions are often only one-line teasers. Fetch the linked article
                 # before drafting so the post contains the actual reporting and context.
                 # Never trust a long RSS description blindly: some publishers inject newsletters,
@@ -1674,8 +1674,8 @@ async def collect_channel(session, key):
                 try:
                     summary = await translate_ru_required(session, source_text[:5200], context="article body") if source_text else ""
                 except Exception as exc:
-                    log.warning("Skip untranslated article (%s): %s", original_title[:140], str(exc)[:160])
-                    continue
+                    log.warning("Article translation unavailable; preserving remaining %s candidates for retry: %s", key, str(exc)[:160])
+                    break
                 anime_extra = await shikimori_recommendation(session, original_title, original_summary) if key == "anime" else ""
                 gaming_extra = await steam_game_info(session, original_title, original_summary) if key == "gaming" else ""
                 # Keep the source title recognizable and add the verified Russian title in brackets.
