@@ -497,15 +497,15 @@ PROMO_TEXT = re.compile(
 # Author biographies frequently appear before the article body in publisher pages.
 # They are not editorial content and must never be translated/published as part of a story.
 AUTHOR_BIO_TEXT = re.compile(
-    r"\\b(?:joined (?:us|the team|techradar)|prior to joining|before joining|"
+    r"\b(?:joined (?:us|the team|techradar)|prior to joining|before joining|"
     r"has worked as|worked as (?:an? )?(?:editor|writer|journalist)|"
     r"has written for|his work has appeared|her work has appeared|"
     r"freelance writer|qualified (?:landscape|garden) designer|"
     r"career in (?:games|gaming|journalism)|years of experience in|"
-    r"editorial team for more than|previously worked at)\\b|"
-    r"\\b(?:присоединился к нам|до прихода в|до того как присоединиться|"
+    r"editorial team for more than|previously worked at)\b|"
+    r"\b(?:присоединился к нам|до прихода в|до того как присоединиться|"
     r"работал редактором|работала редактором|опубликовал работы на|"
-    r"авторские статьи в|квалифицированный дизайнер|опыт работы в игровой журналистике)\\b",
+    r"авторские статьи в|квалифицированный дизайнер|опыт работы в игровой журналистике)\b",
     re.I,
 )
 
@@ -515,8 +515,8 @@ def is_author_bio(paragraph):
         return True
     # Short author-card paragraphs often list several previous publications/employers.
     career_terms = len(re.findall(
-        r"\\b(?:editor|writer|journalist|freelance|worked|published|career|experience|"
-        r"редактор|автор|журналист|фриланс|работал|публикац|опыт)\\w*\\b",
+        r"\b(?:editor|writer|journalist|freelance|worked|published|career|experience|"
+        r"редактор|автор|журналист|фриланс|работал|публикац|опыт)\\w*\b",
         text, re.I
     ))
     return len(text) > 180 and career_terms >= 3
