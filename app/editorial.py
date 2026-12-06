@@ -147,3 +147,63 @@ async def review_story(session, channel, title, article_text, source_name="", he
         "confidence": 0.0,
         "is_factual_news": False,
     }
+
+TRANSLATION_SYSTEM_PROMPT = """Ты профессиональный переводчик новостного медиа. Переведи предоставленный текст на естественный русский язык.
+Сохраняй все факты, имена, названия, даты, числа, цитаты и смысл. Ничего не добавляй и не сокращай.
+Не пересказывай и не комментируй. Верни только перевод без вступления и пояснений."""
+ 
+async def _request_translation(session, url, key, model, text):
+    payload = {"text": text}
+    if "generativelanguage.googleapis.com" in url:
+        endpoint = url.replace("{model}", model) if "{model}" in url else url
+        if "/models/" not in endpoint:
+            endpoint = endpoint.rstrip("/") + f"/models/{model}:generateContent"
+        request = {
+            "systemInstruction": {"parts": [{"text": TRANSLATION_SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": text}]}],
+            "generationConfig": {"temperature": 0.1},
+        }
+        async with session.post(endpoint, json=request, headers={"X-goog-api-key": key, "Content-Type": "application/json"}, timeout=60) as response:
+            response.raise_for_status()
+            data = await response.json(content_type=None)
+        candidates = data.get("candidates") or []
+        if not candidates:
+            raise ValueError("Translation model returned no candidates")
+        result = "".join(part.get("text", "") for part in candidates[0].get("content", {}).get("parts", []))
+    else:
+        request = {
+            "model": model,
+            "temperature": 0.1,
+            "messages": [
+                {"role": "system", "content": TRANSLATION_SYSTEM_PROMPT},
+                {"role": "user", "content": text},
+            ],
+        }
+        async with session.post(url, json=request, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, timeout=60) as response:
+            response.raise_for_status()
+            data = await response.json(content_type=None)
+        result = data["choices"][0]["message"]["content"]
+    result = str(result or "").strip()
+    if not result:
+        raise ValueError("Translation model returned empty text")
+    return result
+
+async def translate_to_russian(session, text):
+    """Translate using configured editorial AI providers when public translators fail."""
+    errors = []
+    providers = []
+    if configured():
+        providers.append(("primary", API_URL, API_KEY, MODEL))
+    if backup_configured():
+        providers.append(("backup", BACKUP_API_URL, BACKUP_API_KEY, BACKUP_MODEL))
+    for name, url, key, model in providers:
+        try:
+            translated = await _request_translation(session, url, key, model, str(text or "")[:5000])
+            log.info("AI translation succeeded via %s provider", name)
+            return translated
+        except Exception as exc:
+            errors.append(f"{name}: {exc}")
+            log.warning("AI translation %s provider failed: %s", name, exc)
+    if errors:
+        raise RuntimeError("AI translation unavailable: " + "; ".join(errors)[:400])
+    raise RuntimeError("No AI translation provider is configured")
