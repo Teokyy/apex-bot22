@@ -110,6 +110,7 @@ async def _request_review(session, provider, url, key, model, payload):
 
 _REVIEW_SEMAPHORE = asyncio.Semaphore(1)
 _PROVIDER_COOLDOWN = {}
+PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS = max(300, int(os.getenv("PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS", "1800")))
 
 async def review_story(session, channel, title, article_text, source_name="", heuristic_score=0):
     """Use one editorial provider at a time; fail closed when both are rate-limited."""
@@ -146,8 +147,8 @@ async def review_story(session, channel, title, article_text, source_name="", he
                 errors.append(f"{provider}: {message}")
                 log.warning("Editorial %s provider failed: %s", provider, exc)
                 if "429" in message or "Too Many Requests" in message or "quota" in message.lower():
-                    _PROVIDER_COOLDOWN[provider] = now + 300
-                    log.warning("Editorial %s provider paused for 5 minutes after rate limiting", provider)
+                    _PROVIDER_COOLDOWN[provider] = now + PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS
+                    log.warning("Editorial %s provider paused after rate limiting", provider)
 
         # Never bypass editorial review just because providers are unavailable.
         log.error("Editorial review unavailable; holding story: %s", "; ".join(errors)[:500])
@@ -225,7 +226,7 @@ async def translate_to_russian(session, text):
             errors.append(f"{name}: {message}")
             log.warning("AI translation %s provider failed: %s", name, exc)
             if "429" in message or "Too Many Requests" in message or "quota" in message.lower():
-                _PROVIDER_COOLDOWN[name] = time.monotonic() + 300
+                _PROVIDER_COOLDOWN[name] = time.monotonic() + PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS
                 log.warning("AI translation %s provider paused for 5 minutes after rate limiting", name)
     if errors:
         raise RuntimeError("AI translation unavailable: " + "; ".join(errors)[:400])
