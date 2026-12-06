@@ -14,7 +14,7 @@ from html.parser import HTMLParser
 
 import aiohttp
 import feedparser
-from app.editorial import review_story, configured as editorial_ai_configured, MIN_AUTO_PUBLISH_SCORE
+from app.editorial import review_story, translate_to_russian, configured as editorial_ai_configured, MIN_AUTO_PUBLISH_SCORE
 from app.rubrics import classify_game_rubric, is_anniversary_material
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -388,10 +388,16 @@ async def translate_ru(session, value):
             errors.append(provider.__name__ + ": non-Russian result")
         except Exception as exc:
             errors.append(provider.__name__ + ": " + str(exc))
-    # Translation providers are rate-limited frequently. A translation outage must
-    # never abort the entire rubric batch; preserve the verified source text and
-    # let the individual rubric publish rather than killing all subsequent jobs.
-    log.warning("Translation unavailable; preserving source text: %s", "; ".join(errors)[:500])
+    # Public translation endpoints are frequently rate-limited. Fall back to the
+    # configured editorial model instead of silently returning English/Japanese.
+    try:
+        translated = await translate_to_russian(session, text[:5000])
+        if is_russian(translated):
+            return translated
+        errors.append("AI translation: non-Russian result")
+    except Exception as exc:
+        errors.append("AI translation: " + str(exc))
+    log.warning("Translation unavailable: %s", "; ".join(errors)[:700])
     return text
 
 async def translate_ru_required(session, value, *, context=""):
