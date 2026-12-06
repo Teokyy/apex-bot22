@@ -155,9 +155,16 @@ STORE_SOURCES = [
 ]
 STEAM_BIG_DISCOUNT = max(70, min(95, int(os.getenv("STEAM_BIG_DISCOUNT", "80"))))
 
+_DB_SCHEMA_READY = False
+
 def db():
+    global _DB_SCHEMA_READY
     Path(DB).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB, timeout=30)
+    conn.execute("PRAGMA busy_timeout=30000")
+    if _DB_SCHEMA_READY:
+        return conn
+    # WAL mode is persistent; configure it once rather than on every connection.
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("CREATE TABLE IF NOT EXISTS seen (url TEXT PRIMARY KEY, channel TEXT, posted TEXT)")
     conn.execute("""CREATE TABLE IF NOT EXISTS queue (
@@ -198,6 +205,7 @@ def db():
     )""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_genre_digest_history ON genre_digest_history(section, published_at)")
     conn.commit()
+    _DB_SCHEMA_READY = True
     return conn
 
 def setting(conn, key, default):
@@ -302,7 +310,7 @@ def plain(value):
 
 def is_russian(text):
     # Japanese kana/kanji must never be mistaken for an already-translated title.
-    if re.search(r"[\\u3040-\\u30ff\\u3400-\\u9fff]", text or ""):
+    if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", text or ""):
         return False
     letters = re.findall(r"[A-Za-zА-Яа-яЁё]", text or "")
     if not letters:
@@ -314,7 +322,7 @@ def is_russian(text):
     return len(cyr_words) >= 2 and len(cyr_chars) / len(letters) >= 0.30
 
 async def google_translate(session, text):
-    source_language = "ja" if re.search(r"[\\u3040-\\u30ff]", text or "") else "en" if re.search(r"[A-Za-z]", text or "") else "auto"
+    source_language = "ja" if re.search(r"[\u3040-\u30ff]", text or "") else "en" if re.search(r"[A-Za-z]", text or "") else "auto"
     params = {"client": "gtx", "sl": source_language, "tl": "ru", "dt": "t", "q": text}
     async with session.get("https://translate.googleapis.com/translate_a/single", params=params, headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
         response.raise_for_status()
