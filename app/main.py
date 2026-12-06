@@ -33,6 +33,7 @@ DB = os.getenv("DATABASE_PATH", "/data/news.db")
 POLL_INTERVAL = max(5, int(os.getenv("POLL_INTERVAL_MINUTES", "10")))
 POST_INTERVAL = max(1, int(os.getenv("POST_INTERVAL_MINUTES", "2")))
 MAX_PER_FEED = max(3, int(os.getenv("MAX_POSTS_PER_FEED", "12")))
+MAX_EDITORIAL_REVIEWS_PER_CYCLE = max(1, int(os.getenv("MAX_EDITORIAL_REVIEWS_PER_CYCLE", "5")))
 DAILY_CAP = 0  # Unlimited daily publishing; pacing is controlled by POST_INTERVAL_MINUTES.
 TRANSLATE = os.getenv("TRANSLATE_TO_RUSSIAN", "true").lower() not in ("0", "false", "no")
 HTTP_TIMEOUT = aiohttp.ClientTimeout(total=25, connect=10)
@@ -1614,7 +1615,11 @@ async def collect_channel(session, key):
         conn.commit()
         # Highest-value stories first; close scores retain newest-first ordering.
         candidates.sort(key=lambda item: (item[0], getattr(item[2], "published_parsed", None) or (0,)*9), reverse=True)
+        editorial_reviews = 0
         for score, source, entry, link, original_title, original_summary in candidates:
+            if editorial_reviews >= MAX_EDITORIAL_REVIEWS_PER_CYCLE:
+                log.info("Editorial review budget reached for %s (%d); remaining candidates stay unseen for next cycle", key, editorial_reviews)
+                break
             try:
                 if recent_duplicate_exists(conn, key, original_title, original_summary):
                     log.info("Skip syndicated duplicate event (%s): %s", key, original_title)
@@ -1642,6 +1647,7 @@ async def collect_channel(session, key):
                 if len(plain(source_text)) < 120 or not article_text_matches_title(original_title, source_text):
                     log.info("Skip article without substantial title-relevant content (%s): %s", key, link)
                     continue
+                editorial_reviews += 1
                 editorial = await review_story(
                     session, key, original_title, source_text, source_name=source, heuristic_score=score
                 ) if source_text else None
