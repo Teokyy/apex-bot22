@@ -203,21 +203,29 @@ async def _request_translation(session, url, key, model, text):
     return result
 
 async def translate_to_russian(session, text):
-    """Translate using configured editorial AI providers when public translators fail."""
+    """Translate using configured editorial AI providers, respecting shared rate-limit cooldowns."""
     errors = []
     providers = []
     if configured():
         providers.append(("primary", API_URL, API_KEY, MODEL))
     if backup_configured():
         providers.append(("backup", BACKUP_API_URL, BACKUP_API_KEY, BACKUP_MODEL))
+    now = time.monotonic()
     for name, url, key, model in providers:
+        if _PROVIDER_COOLDOWN.get(name, 0) > now:
+            errors.append(f"{name}: temporarily paused after rate limit")
+            continue
         try:
             translated = await _request_translation(session, url, key, model, str(text or "")[:5000])
             log.info("AI translation succeeded via %s provider", name)
             return translated
         except Exception as exc:
-            errors.append(f"{name}: {exc}")
+            message = str(exc)
+            errors.append(f"{name}: {message}")
             log.warning("AI translation %s provider failed: %s", name, exc)
+            if "429" in message or "Too Many Requests" in message or "quota" in message.lower():
+                _PROVIDER_COOLDOWN[name] = time.monotonic() + 300
+                log.warning("AI translation %s provider paused for 5 minutes after rate limiting", name)
     if errors:
         raise RuntimeError("AI translation unavailable: " + "; ".join(errors)[:400])
     raise RuntimeError("No AI translation provider is configured")
