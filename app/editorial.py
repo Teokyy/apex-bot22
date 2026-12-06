@@ -108,6 +108,7 @@ async def _request_review(session, provider, url, key, model, payload):
     }
 
 _REVIEW_SEMAPHORE = asyncio.Semaphore(1)
+_PROVIDER_COOLDOWN = {}
 
 async def review_story(session, channel, title, article_text, source_name="", heuristic_score=0):
     """Use one editorial provider at a time; fail closed when both are rate-limited."""
@@ -129,15 +130,23 @@ async def review_story(session, channel, title, article_text, source_name="", he
             return None
 
         errors = []
+        now = time.monotonic()
         for provider, url, key, model in providers:
+            if _PROVIDER_COOLDOWN.get(provider, 0) > now:
+                errors.append(f"{provider}: temporarily paused after rate limit")
+                continue
             try:
                 result = await _request_review(session, provider, url, key, model, payload)
                 if provider == "backup":
                     log.warning("Editorial decision uses backup provider after primary failure")
                 return result
             except Exception as exc:
-                errors.append(f"{provider}: {exc}")
+                message = str(exc)
+                errors.append(f"{provider}: {message}")
                 log.warning("Editorial %s provider failed: %s", provider, exc)
+                if "429" in message or "Too Many Requests" in message or "quota" in message.lower():
+                    _PROVIDER_COOLDOWN[provider] = now + 300
+                    log.warning("Editorial %s provider paused for 5 minutes after rate limiting", provider)
 
         # Never bypass editorial review just because providers are unavailable.
         log.error("Editorial review unavailable; holding story: %s", "; ".join(errors)[:500])
