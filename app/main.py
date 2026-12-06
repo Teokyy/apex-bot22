@@ -387,6 +387,7 @@ async def mymemory_translate(session, text):
     return " ".join(result)
 
 _TRANSLATION_CACHE = {}
+_TRANSLATION_PROVIDER_COOLDOWN = {}
 _TRANSLATION_SEMAPHORE = asyncio.Semaphore(2)
 
 async def translate_ru(session, value):
@@ -404,7 +405,12 @@ async def translate_ru(session, value):
         if cached:
             return cached
         errors = []
+        now = asyncio.get_running_loop().time()
         for provider in (google_translate, mymemory_translate):
+            provider_name = provider.__name__
+            if _TRANSLATION_PROVIDER_COOLDOWN.get(provider_name, 0) > now:
+                errors.append(provider_name + ": temporarily paused after rate limit")
+                continue
             try:
                 result = await provider(session, text[:4000])
                 if is_russian(result):
@@ -412,9 +418,13 @@ async def translate_ru(session, value):
                         _TRANSLATION_CACHE.clear()
                     _TRANSLATION_CACHE[cache_key] = result
                     return result
-                errors.append(provider.__name__ + ": non-Russian result")
+                errors.append(provider_name + ": non-Russian result")
             except Exception as exc:
-                errors.append(provider.__name__ + ": " + str(exc))
+                message = str(exc)
+                errors.append(provider_name + ": " + message)
+                if "429" in message or "Too Many Requests" in message or "quota" in message.lower():
+                    _TRANSLATION_PROVIDER_COOLDOWN[provider_name] = now + 300
+                    log.warning("%s paused for 5 minutes after rate limiting", provider_name)
         # AI fallback is deliberately inside the same semaphore.
         try:
             translated = await translate_to_russian(session, text[:5000])
