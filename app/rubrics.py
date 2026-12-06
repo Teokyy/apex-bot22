@@ -48,7 +48,7 @@ _GAME_RULES = {
         r"\\b(viral|meme|cosplay|fan event|community event|speedrun|world record|"
         r"modding|mod|fan project|collector|collectible)\\b|"
         r"вирусн|мем|косплей|фанатск.{0,12}(проект|сообществ|событи)|спидран|"
-        r"миров.{0,8}рекорд|моддинг|мод|коллекцион", re.I),
+        r"миров.{0,8}рекорд|моддинг|мод\b|коллекцион", re.I),
     "gaming_deals": re.compile(
         r"\\b(free to keep|free game|giveaway|free weekend|discount|sale|price cut)\\b|"
         r"бесплатн.{0,12}(игр|раздач)|раздач|скидк|распродаж|бесплатно", re.I),
@@ -63,6 +63,9 @@ def classify_game_rubric(title, summary=""):
     """Return one precise rubric key, or None when no category is defensible."""
     text = f"{title or ''} {summary or ''}"
     # Broad factual coverage beyond releases: hardware, market, creators and gaming culture.
+    for key in ("gaming_hardware", "gaming_market", "gaming_creators", "gaming_culture", "gaming_deals"):
+        if _GAME_RULES[key].search(text):
+            return key
     esports_event = re.compile(
         r"\b(esports?|tournament|championship|qualifier|grand final|playoffs?|"
         r"major|match(?:day)?|roster|standings|bracket)\b|"
