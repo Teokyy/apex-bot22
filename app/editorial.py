@@ -107,46 +107,51 @@ async def _request_review(session, provider, url, key, model, payload):
         "is_factual_news": factual,
     }
 
+_REVIEW_SEMAPHORE = asyncio.Semaphore(1)
+
 async def review_story(session, channel, title, article_text, source_name="", heuristic_score=0):
     """Use one editorial provider at a time; fail closed when both are rate-limited."""
-    payload = {
-        "channel": "AniMuds" if channel == "anime" else "GameMuds",
-        "source": source_name,
-        "title": str(title or "")[:500],
-        "article": str(article_text or "")[:6500],
-    }
-    providers = []
-    if configured():
-        providers.append(("primary", API_URL, API_KEY, MODEL))
-    if backup_configured():
-        providers.append(("backup", BACKUP_API_URL, BACKUP_API_KEY, BACKUP_MODEL))
-    if not providers:
-        return None
+    # One editorial request at a time prevents simultaneous feed batches from
+    # exhausting provider RPM limits. Fail-closed behavior is preserved.
+    async with _REVIEW_SEMAPHORE:
+        payload = {
+            "channel": "AniMuds" if channel == "anime" else "GameMuds",
+            "source": source_name,
+            "title": str(title or "")[:500],
+            "article": str(article_text or "")[:6500],
+        }
+        providers = []
+        if configured():
+            providers.append(("primary", API_URL, API_KEY, MODEL))
+        if backup_configured():
+            providers.append(("backup", BACKUP_API_URL, BACKUP_API_KEY, BACKUP_MODEL))
+        if not providers:
+            return None
 
-    errors = []
-    for provider, url, key, model in providers:
-        try:
-            result = await _request_review(session, provider, url, key, model, payload)
-            if provider == "backup":
-                log.warning("Editorial decision uses backup provider after primary failure")
-            return result
-        except Exception as exc:
-            errors.append(f"{provider}: {exc}")
-            log.warning("Editorial %s provider failed: %s", provider, exc)
+        errors = []
+        for provider, url, key, model in providers:
+            try:
+                result = await _request_review(session, provider, url, key, model, payload)
+                if provider == "backup":
+                    log.warning("Editorial decision uses backup provider after primary failure")
+                return result
+            except Exception as exc:
+                errors.append(f"{provider}: {exc}")
+                log.warning("Editorial %s provider failed: %s", provider, exc)
 
-    # Never bypass editorial review just because providers are unavailable.
-    log.error("Editorial review unavailable; holding story: %s", "; ".join(errors)[:500])
-    return {
-        "provider": "unavailable",
-        "model": "",
-        "score": 0,
-        "tier": "D",
-        "content_type": "other",
-        "rubric": "Проверка недоступна",
-        "reason": "Автоматическая редакторская проверка недоступна; публикация заблокирована",
-        "confidence": 0.0,
-        "is_factual_news": False,
-    }
+        # Never bypass editorial review just because providers are unavailable.
+        log.error("Editorial review unavailable; holding story: %s", "; ".join(errors)[:500])
+        return {
+            "provider": "unavailable",
+            "model": "",
+            "score": 0,
+            "tier": "D",
+            "content_type": "other",
+            "rubric": "Проверка недоступна",
+            "reason": "Автоматическая редакторская проверка недоступна; публикация заблокирована",
+            "confidence": 0.0,
+            "is_factual_news": False,
+        }
 
 TRANSLATION_SYSTEM_PROMPT = """Ты профессиональный переводчик новостного медиа. Переведи предоставленный текст на естественный русский язык.
 Сохраняй все факты, имена, названия, даты, числа, цитаты и смысл. Ничего не добавляй и не сокращай.
