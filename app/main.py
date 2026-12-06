@@ -1701,7 +1701,8 @@ async def collect_channel(session, key):
                      decision.get("tier", ""), decision.get("content_type", "news"),
                      decision.get("rubric", ""), decision.get("reason", ""),
                      decision.get("confidence", 0.0)))
-                if conn.total_changes: added += 1
+                if conn.execute("SELECT changes()").fetchone()[0] > 0:
+                    added += 1
                 conn.commit()
             except Exception:
                 log.exception("Could not prepare queued item: %s", link)
