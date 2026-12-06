@@ -479,7 +479,7 @@ class ArticleTextParser(HTMLParser):
         if tag in ("p", "h1", "h2", "h3", "li", "blockquote") and self.current_tag == tag:
             value = re.sub(r"\s+", " ", " ".join(self.current)).strip()
             if len(value) >= 45:
-                self.parts.append(value)
+                self.parts.append((value, self.article_depth > 0))
             self.current = []
             self.current_tag = None
 
@@ -553,8 +553,12 @@ async def fetch_article_text(session, link, title=""):
             page = await response.text(errors="ignore")
         parser = ArticleTextParser()
         parser.feed(page)
+        # Prefer paragraphs inside semantic article/main containers. Only use
+        # whole-page fallback when the publisher provides no semantic wrapper.
+        semantic_parts = [paragraph for paragraph, in_article in parser.parts if in_article]
+        candidate_parts = semantic_parts if semantic_parts else [paragraph for paragraph, _ in parser.parts]
         paragraphs = [
-            paragraph for paragraph in parser.parts
+            paragraph for paragraph in candidate_parts
             if not PROMO_TEXT.search(paragraph)
             and not is_author_bio(paragraph)
             and not re.search(r"cookie preferences|privacy policy|terms of use|all rights reserved", paragraph, re.I)
