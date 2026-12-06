@@ -302,18 +302,20 @@ def plain(value):
 
 def is_russian(text):
     # Japanese kana/kanji must never be mistaken for an already-translated title.
-    if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", text or ""):
+    if re.search(r"[\\u3040-\\u30ff\\u3400-\\u9fff]", text or ""):
         return False
     letters = re.findall(r"[A-Za-zА-Яа-яЁё]", text or "")
     if not letters:
         return True
-    cyr = sum(ch.lower() in "абвгдеёжзийклмнопрстуфхцчшщъыьэюя" for ch in letters)
-    # A small Russian fragment must not make a mostly English paragraph pass.
-    # Require Cyrillic to be the majority of alphabetic characters.
-    return cyr / len(letters) > 0.50
+    cyr_chars = [ch for ch in letters if ch.lower() in "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"]
+    cyr_words = re.findall(r"[А-Яа-яЁё]{2,}", text or "")
+    # Headlines often preserve Latin-script game/franchise names. Accept a
+    # clearly Russian sentence with several Russian words even when names remain Latin.
+    return len(cyr_words) >= 2 and len(cyr_chars) / len(letters) >= 0.30
 
 async def google_translate(session, text):
-    params = {"client": "gtx", "sl": "auto", "tl": "ru", "dt": "t", "q": text}
+    source_language = "ja" if re.search(r"[\\u3040-\\u30ff]", text or "") else "en" if re.search(r"[A-Za-z]", text or "") else "auto"
+    params = {"client": "gtx", "sl": source_language, "tl": "ru", "dt": "t", "q": text}
     async with session.get("https://translate.googleapis.com/translate_a/single", params=params, headers=HEADERS, timeout=HTTP_TIMEOUT) as response:
         response.raise_for_status()
         data = await response.json(content_type=None)
