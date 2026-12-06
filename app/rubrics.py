@@ -30,6 +30,28 @@ _GAME_RULES = {
         r"artificial intelligence|staff|employees|union|restructur)\b|"
         r"студи[яи]|разработчик|издател|разработк|производств|увольнен|"
         r"сокращени[ея]|директор игры|искусственн.{0,12}интеллект|нейросет", re.I),
+    "gaming_hardware": re.compile(
+        r"\\b(gpu|graphics card|video card|cpu|processor|chip|semiconductor|nvidia|amd|intel|qualcomm|"
+        r"geforce|radeon|ryzen|rtx|vram|dram|ddr[4-6]|ssd|oled|monitor|motherboard|gaming pc)\\b|"
+        r"видеокарт|процессор|чипсет|полупроводник|видеопамят|оперативн.{0,12}памят|"
+        r"монитор|консол|железо|игров.{0,12}пк", re.I),
+    "gaming_market": re.compile(
+        r"\\b(price|pricing|cost|subscription|subscription price|game pass|ps plus|"
+        r"sales|revenue|market|market share|layoffs?|acquisition|merger|bankruptcy)\\b|"
+        r"цен[аыу]|стоимост|подписк|продаж|выручк|рынок|дол[яи] рынка|увольнен|"
+        r"сокращени|поглощени|слияни|банкротств", re.I),
+    "gaming_creators": re.compile(
+        r"\\b(streamer|youtuber|youtube|twitch|influencer|content creator|podcast|"
+        r"video essay|documentary|interview|developer interview)\\b|"
+        r"стример|блогер|ютуб|ютубер|тикток|контент-мейкер|подкаст|интервью|документал", re.I),
+    "gaming_culture": re.compile(
+        r"\\b(viral|meme|cosplay|fan event|community event|speedrun|world record|"
+        r"modding|mod|fan project|collector|collectible)\\b|"
+        r"вирусн|мем|косплей|фанатск.{0,12}(проект|сообществ|событи)|спидран|"
+        r"миров.{0,8}рекорд|моддинг|мод|коллекцион", re.I),
+    "gaming_deals": re.compile(
+        r"\\b(free to keep|free game|giveaway|free weekend|discount|sale|price cut)\\b|"
+        r"бесплатн.{0,12}(игр|раздач)|раздач|скидк|распродаж|бесплатно", re.I),
     "gaming_news": re.compile(
         r"\b(acquisition|shut down|shutdown|bankruptcy|lawsuit|union|"
         r"record revenue|sales milestone|industry|generative ai|artificial intelligence)\b|"
@@ -40,7 +62,7 @@ _GAME_RULES = {
 def classify_game_rubric(title, summary=""):
     """Return one precise rubric key, or None when no category is defensible."""
     text = f"{title or ''} {summary or ''}"
-    # A game title or platform name alone is not an esports event.
+    # Broad factual coverage beyond releases: hardware, market, creators and gaming culture.
     esports_event = re.compile(
         r"\b(esports?|tournament|championship|qualifier|grand final|playoffs?|"
         r"major|match(?:day)?|roster|standings|bracket)\b|"
