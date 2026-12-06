@@ -386,30 +386,48 @@ async def mymemory_translate(session, text):
         result.append(translated)
     return " ".join(result)
 
+_TRANSLATION_CACHE = {}
+_TRANSLATION_SEMAPHORE = asyncio.Semaphore(2)
+
 async def translate_ru(session, value):
     text = plain(value)
     if not text or not TRANSLATE or is_russian(text):
         return text
-    errors = []
-    for provider in (google_translate, mymemory_translate):
+    cache_key = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    cached = _TRANSLATION_CACHE.get(cache_key)
+    if cached:
+        return cached
+    # Keep provider traffic bounded and reuse successful translations across
+    # title/summary/article processing and subsequent collection cycles.
+    async with _TRANSLATION_SEMAPHORE:
+        cached = _TRANSLATION_CACHE.get(cache_key)
+        if cached:
+            return cached
+        errors = []
+        for provider in (google_translate, mymemory_translate):
+            try:
+                result = await provider(session, text[:4000])
+                if is_russian(result):
+                    if len(_TRANSLATION_CACHE) >= 2000:
+                        _TRANSLATION_CACHE.clear()
+                    _TRANSLATION_CACHE[cache_key] = result
+                    return result
+                errors.append(provider.__name__ + ": non-Russian result")
+            except Exception as exc:
+                errors.append(provider.__name__ + ": " + str(exc))
+        # AI fallback is deliberately inside the same semaphore.
         try:
-            result = await provider(session, text[:4000])
-            if is_russian(result):
-                return result
-            errors.append(provider.__name__ + ": non-Russian result")
+            translated = await translate_to_russian(session, text[:5000])
+            if is_russian(translated):
+                if len(_TRANSLATION_CACHE) >= 2000:
+                    _TRANSLATION_CACHE.clear()
+                _TRANSLATION_CACHE[cache_key] = translated
+                return translated
+            errors.append("AI translation: non-Russian result")
         except Exception as exc:
-            errors.append(provider.__name__ + ": " + str(exc))
-    # Public translation endpoints are frequently rate-limited. Fall back to the
-    # configured editorial model instead of silently returning English/Japanese.
-    try:
-        translated = await translate_to_russian(session, text[:5000])
-        if is_russian(translated):
-            return translated
-        errors.append("AI translation: non-Russian result")
-    except Exception as exc:
-        errors.append("AI translation: " + str(exc))
-    log.warning("Translation unavailable: %s", "; ".join(errors)[:700])
-    return text
+            errors.append("AI translation: " + str(exc))
+        log.warning("Translation unavailable: %s", "; ".join(errors)[:700])
+        return text
 
 async def translate_ru_required(session, value, *, context=""):
     """Never let untranslated source text leak into the Russian channels."""
