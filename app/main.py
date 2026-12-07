@@ -814,13 +814,16 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
                 log.warning("Caption exceeds Telegram photo limit (%d); preserving Telegraph CTA", len(caption))
                 article_cta = re.search(r'<a\s+href="https?://[^"]+"[^>]*>Читать полный материал</a>', caption)
                 cta_html = article_cta.group(0) if article_cta else ""
-                title_match = re.search(r"<b>.*?</b>", caption, re.S)
+                # The first bold element is only the category; preserve the actual headline.
+                title_matches = re.findall(r"<b>(.*?)</b>", caption, re.S | re.I)
                 compact_parts = []
-                if title_match:
-                    compact_parts.append(title_match.group(0))
+                if len(title_matches) > 1:
+                    compact_parts.append("<b>" + title_matches[1] + "</b>")
+                elif title_matches:
+                    compact_parts.append("<b>" + title_matches[0] + "</b>")
                 if cta_html:
                     compact_parts.append("📖 " + cta_html)
-                    compact_caption = "\\n\\n".join(compact_parts) or "Полная версия материала подготовлена."
+                    compact_caption = "\n\n".join(compact_parts) or "Полная версия материала подготовлена."
                     if len(compact_caption) > 1024:
                         compact_caption = compact_caption[:900]
                     await bot.send_photo(channel, photo=photo, caption=compact_caption)
