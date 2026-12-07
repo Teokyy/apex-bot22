@@ -425,7 +425,7 @@ async def translate_ru(session, value):
                 message = str(exc)
                 errors.append(provider_name + ": " + message)
                 if "429" in message or "Too Many Requests" in message or "quota" in message.lower():
-                    _TRANSLATION_PROVIDER_COOLDOWN[provider_name] = now + 300
+                    _TRANSLATION_PROVIDER_COOLDOWN[provider_name] = now + PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS
                     log.warning("%s paused after rate limiting", provider_name)
         # AI fallback is deliberately inside the same semaphore.
         try:
