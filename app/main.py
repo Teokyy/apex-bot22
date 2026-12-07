@@ -2103,6 +2103,9 @@ async def publish_one(bot, session):
             for key in order:
                 if PAUSED[key]: continue
                 row = conn.execute("SELECT id,url,channel,caption,photo,title,full_text FROM queue WHERE status='pending' AND channel=? AND (published_at='' OR published_at IS NULL OR published_at>=?) ORDER BY CASE WHEN published_at IS NULL OR published_at='' THEN created_at ELSE published_at END DESC, score DESC, created_at DESC LIMIT 1", (key, (now - timedelta(hours=48)).isoformat())).fetchone()
+                # End the read snapshot before upgrading this connection to a writer.
+                # In WAL mode a concurrent commit can otherwise cause SQLITE_BUSY_SNAPSHOT.
+                conn.commit()
                 conn.execute("UPDATE queue SET status='expired' WHERE channel=? AND status='pending' AND published_at<>'' AND published_at IS NOT NULL AND published_at<?", (key, (now - timedelta(hours=48)).isoformat()))
                 conn.commit()
                 if row: break
