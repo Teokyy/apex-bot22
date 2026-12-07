@@ -816,6 +816,7 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
                 cta_html = article_cta.group(0) if article_cta else ""
                 # The first bold element is only the category; preserve the actual headline.
                 title_matches = re.findall(r"<b>(.*?)</b>", caption, re.S | re.I)
+                title_match = re.search(r"<b>" + re.escape(title_matches[1]) + r"</b>", caption, re.S | re.I) if len(title_matches) > 1 else (re.search(r"<b>.*?</b>", caption, re.S | re.I) if title_matches else None)
                 compact_parts = []
                 if len(title_matches) > 1:
                     compact_parts.append("<b>" + title_matches[1] + "</b>")
