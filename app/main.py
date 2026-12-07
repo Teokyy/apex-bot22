@@ -598,7 +598,7 @@ async def fetch_article_text(session, link, title=""):
             page, include_comments=False, include_tables=False,
             favor_precision=True, deduplicate=True,
         ) or ""
-        extracted_parts = [plain(part) for part in re.split(r"\\n+", extracted) if len(plain(part)) >= 45]
+        extracted_parts = [plain(part) for part in re.split(r"\n+", extracted) if len(plain(part)) >= 45]
         extracted_parts = [
             paragraph for paragraph in extracted_parts
             if not PROMO_TEXT.search(paragraph)
