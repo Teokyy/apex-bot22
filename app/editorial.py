@@ -227,7 +227,7 @@ async def translate_to_russian(session, text):
             log.warning("AI translation %s provider failed: %s", name, exc)
             if "429" in message or "Too Many Requests" in message or "quota" in message.lower():
                 _PROVIDER_COOLDOWN[name] = time.monotonic() + PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS
-                log.warning("AI translation %s provider paused for 5 minutes after rate limiting", name)
+                log.warning("AI translation %s provider paused for %s seconds after rate limiting", name, PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS)
     if errors:
         raise RuntimeError("AI translation unavailable: " + "; ".join(errors)[:400])
     raise RuntimeError("No AI translation provider is configured")
