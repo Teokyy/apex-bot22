@@ -178,9 +178,12 @@ def db():
         content_type TEXT NOT NULL DEFAULT '',
         rubric TEXT NOT NULL DEFAULT '',
         editorial_reason TEXT NOT NULL DEFAULT '',
-        editorial_confidence REAL NOT NULL DEFAULT 0
+        editorial_confidence REAL NOT NULL DEFAULT 0,
+        original_title TEXT NOT NULL DEFAULT ''
     )""")
     queue_columns = {row[1] for row in conn.execute("PRAGMA table_info(queue)").fetchall()}
+    if "original_title" not in queue_columns:
+        conn.execute("ALTER TABLE queue ADD COLUMN original_title TEXT NOT NULL DEFAULT ''")
     if "posted_at" not in queue_columns:
         conn.execute("ALTER TABLE queue ADD COLUMN posted_at TEXT")
     if "full_text" not in queue_columns:
@@ -1567,12 +1570,13 @@ def same_editorial_event(channel, title_a, summary_a, title_b, summary_b=""):
 
 def recent_duplicate_exists(conn, channel, title, summary="", exclude_url=""):
     rows = conn.execute(
-        "SELECT title, caption FROM queue WHERE channel=? AND status IN ('pending','posted') "
+        "SELECT original_title, title, caption FROM queue WHERE channel=? AND status IN ('pending','posted') "
         "AND url<>? AND created_at>=? ORDER BY created_at DESC LIMIT 1000",
         (channel, exclude_url or "", (datetime.now(timezone.utc) - timedelta(days=45)).isoformat())
     ).fetchall()
-    for old_title, old_caption in rows:
-        if same_editorial_event(channel, title, summary, old_title, old_caption):
+    for old_original_title, old_title, old_caption in rows:
+        comparison_title = old_original_title or old_title
+        if same_editorial_event(channel, title, summary, comparison_title, old_caption):
             return True
     return False
 
@@ -1703,20 +1707,21 @@ async def collect_channel(session, key):
                     if popularity_match and int(popularity_match.group(1)) <= 500:
                         score = 200
                 trailer_link = await article_trailer_link(session, entry, link, original_title, original_summary)
-                caption = format_caption(key, source, title, summary, original_title, link, anime_extra or gaming_extra, trailer_link)
+                # Shikimori/Steam enrichment is not article reporting; never append it as news details.
+                caption = format_caption(key, source, title, summary, original_title, link, gaming_extra, trailer_link)
                 photo = image_url(entry) or await page_image(session, link)
                 parsed_date = entry.get("published_parsed") or entry.get("updated_parsed")
                 published = datetime(*parsed_date[:6], tzinfo=timezone.utc).isoformat() if parsed_date else ""
                 decision = editorial or {}
                 conn.execute("""INSERT OR IGNORE INTO queue
                     (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status,full_text,
-                     editorial_tier,content_type,rubric,editorial_reason,editorial_confidence)
-                    VALUES (?,?,?,?,?,?,?,?,?,?, 'pending', ?,?,?,?,?,?)""",
+                     editorial_tier,content_type,rubric,editorial_reason,editorial_confidence,original_title)
+                    VALUES (?,?,?,?,?,?,?,?,?,?, 'pending', ?,?,?,?,?,?,?)""",
                     (link, key, caption, photo, score, title, extract_tags(key, original_title, title), source,
                      published, datetime.now(timezone.utc).isoformat(), summary,
                      decision.get("tier", ""), decision.get("content_type", "news"),
                      decision.get("rubric", ""), decision.get("reason", ""),
-                     decision.get("confidence", 0.0)))
+                     decision.get("confidence", 0.0), original_title))
                 if conn.execute("SELECT changes()").fetchone()[0] > 0:
                     added += 1
                 conn.commit()
