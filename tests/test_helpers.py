@@ -2,7 +2,7 @@ import unittest
 
 from app.main import (
     clean, plain, relevant_anime, classify_anime, is_russian,
-    score_news, extract_tags, entry_age_hours, editorial_summary, extract_post_title,
+    score_news, extract_tags, entry_age_hours, editorial_summary, extract_post_title, discord_preview,
 )
 
 
@@ -59,6 +59,27 @@ class NewsMudsTests(unittest.TestCase):
     def test_post_title_skips_rubric_label(self):
         caption = "<b>✨ АНИМЕ</b>\\n\\n<b>Цуномаки Ватаме выпускает новую песню</b>"
         self.assertEqual(extract_post_title(caption), "Цуномаки Ватаме выпускает новую песню")
+
+    def test_discord_preview_removes_repeated_headline(self):
+        caption = ("<b>✨ АНИМЕ</b>\\n\\n"
+                   "<b>Меня принесли в жертву вампиру, но вместо этого он меня портит!</b>\\n\\n"
+                   "<b>Коротко</b>\\n"
+                   "Меня принесли в жертву вампиру, но вместо этого он меня портит! "
+                   "Манга положила конец манге Square Enix UP! __TELEGRAPH_LINK__")
+        title, body = discord_preview(caption)
+        self.assertIn("Меня принесли в жертву вампиру", title)
+        self.assertNotIn("Меня принесли в жертву вампиру", body)
+        self.assertIn("Манга положила конец", body)
+
+    def test_discord_preview_compacts_birthday_digest(self):
+        caption = ("<b>Chopper Tony Tony</b>\\n"
+                   "🎂 АНИМЕ-КАЛЕНДАРЬ: ДНИ РОЖДЕНИЯ ПЕРСОНАЖЕЙ 24.12.2026 · "
+                   "персонажи, чья дата рождения указана на AniList — ONE PIECE, Naruto...")
+        title, body = discord_preview(caption)
+        self.assertIn("Дни рождения персонажей", title)
+        self.assertIn("24.12", title)
+        self.assertLessEqual(len(body), 180)
+        self.assertNotIn("Chopper Tony Tony", title)
 
     def test_stale_item_age(self):
         from datetime import datetime, timezone, timedelta
