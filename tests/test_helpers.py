@@ -91,9 +91,9 @@ class NewsMudsTests(unittest.TestCase):
         self.assertIn("Манга положила конец", body)
 
     def test_discord_preview_strips_rubric_before_duplicate_headline(self):
-        caption = ("<b>🏢 ЗА КАДРОМ СТУДИЙ</b>\\n\\n"
+        caption = ("<b>🏢 ЗА КАДРОМ СТУДИЙ</b>\n\n"
                    "<b>Studio Trigger разрабатывает новый оригинальный аниме-фильм, "
-                   "ориентированный на мировую аудиторию</b>\\n\\n"
+                   "ориентированный на мировую аудиторию</b>\n\n"
                    "Studio Trigger разрабатывает новый оригинальный аниме-фильм, "
                    "ориентированный на мировую аудиторию. Проект находится в разработке.")
         title, body = discord_preview(caption)
