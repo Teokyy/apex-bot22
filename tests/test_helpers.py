@@ -2,7 +2,7 @@ import unittest
 
 from app.main import (
     clean, plain, relevant_anime, classify_anime, is_russian,
-    score_news, extract_tags, entry_age_hours, editorial_summary,
+    score_news, extract_tags, entry_age_hours, editorial_summary, extract_post_title,
 )
 
 
@@ -55,6 +55,10 @@ class NewsMudsTests(unittest.TestCase):
         self.assertNotIn("Дополнительные подробности", rendered)
         self.assertNotIn("Третий подробный факт.", rendered)
         self.assertIn("__TELEGRAPH_LINK__", rendered)
+
+    def test_post_title_skips_rubric_label(self):
+        caption = "<b>✨ АНИМЕ</b>\\n\\n<b>Цуномаки Ватаме выпускает новую песню</b>"
+        self.assertEqual(extract_post_title(caption), "Цуномаки Ватаме выпускает новую песню")
 
     def test_stale_item_age(self):
         from datetime import datetime, timezone, timedelta
