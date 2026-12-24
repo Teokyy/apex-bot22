@@ -2,7 +2,7 @@ import unittest
 
 from app.main import (
     clean, plain, relevant_anime, classify_anime, is_russian,
-    score_news, extract_tags, entry_age_hours,
+    score_news, extract_tags, entry_age_hours, editorial_summary, extract_post_title,
 )
 
 
@@ -32,9 +32,9 @@ class NewsMudsTests(unittest.TestCase):
     def test_high_value_game_announcement_scores(self):
         self.assertGreaterEqual(score_news("gaming", "New RPG sequel officially announced with first trailer", "The new game gets a release date."), 70)
 
-    def test_game_review_and_discount_are_filtered(self):
+    def test_game_review_is_filtered_and_discount_is_scored(self):
         self.assertEqual(score_news("gaming", "Our review of the latest PC game", "A detailed review and benchmark."), 0)
-        self.assertEqual(score_news("gaming", "Steam discount sale this weekend", "Huge discount on games."), 0)
+        self.assertGreaterEqual(score_news("gaming", "Steam discount sale this weekend", "Huge discount on games."), 50)
 
     def test_game_hashtag_contains_franchise(self):
         tags = extract_tags("gaming", "Cyberpunk 2077 expansion release date announced", "Дата выхода дополнения")
@@ -45,6 +45,20 @@ class NewsMudsTests(unittest.TestCase):
         tags = extract_tags("anime", "Frieren Season 2 officially announced", "Второй сезон Фрирен")
         self.assertIn("#Frieren", tags)
         self.assertIn("#Аниме", tags)
+
+    def test_editorial_summary_is_short_and_does_not_repeat_article(self):
+        summary = "Первый важный факт. Второй важный факт. Третий подробный факт. Четвёртый факт."
+        rendered = editorial_summary(summary, "anime")
+        self.assertIn("<b>Коротко</b>", rendered)
+        self.assertIn("Первый важный факт.", rendered)
+        self.assertIn("Второй важный факт.", rendered)
+        self.assertNotIn("Дополнительные подробности", rendered)
+        self.assertNotIn("Третий подробный факт.", rendered)
+        self.assertIn("__TELEGRAPH_LINK__", rendered)
+
+    def test_post_title_skips_rubric_label(self):
+        caption = "<b>✨ АНИМЕ</b>\\n\\n<b>Цуномаки Ватаме выпускает новую песню</b>"
+        self.assertEqual(extract_post_title(caption), "Цуномаки Ватаме выпускает новую песню")
 
     def test_stale_item_age(self):
         from datetime import datetime, timezone, timedelta
