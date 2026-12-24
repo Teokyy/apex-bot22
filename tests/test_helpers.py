@@ -2,7 +2,7 @@ import unittest
 
 from app.main import (
     clean, plain, relevant_anime, classify_anime, is_russian,
-    score_news, extract_tags, entry_age_hours,
+    score_news, extract_tags, entry_age_hours, editorial_summary,
 )
 
 
@@ -45,6 +45,16 @@ class NewsMudsTests(unittest.TestCase):
         tags = extract_tags("anime", "Frieren Season 2 officially announced", "Второй сезон Фрирен")
         self.assertIn("#Frieren", tags)
         self.assertIn("#Аниме", tags)
+
+    def test_editorial_summary_is_short_and_does_not_repeat_article(self):
+        summary = "Первый важный факт. Второй важный факт. Третий подробный факт. Четвёртый факт."
+        rendered = editorial_summary(summary, "anime")
+        self.assertIn("<b>Коротко</b>", rendered)
+        self.assertIn("Первый важный факт.", rendered)
+        self.assertIn("Второй важный факт.", rendered)
+        self.assertNotIn("Дополнительные подробности", rendered)
+        self.assertNotIn("Третий подробный факт.", rendered)
+        self.assertIn("__TELEGRAPH_LINK__", rendered)
 
     def test_stale_item_age(self):
         from datetime import datetime, timezone, timedelta
