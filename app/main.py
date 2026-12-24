@@ -672,7 +672,7 @@ async def publish_discord(session, channel_key, caption, photo=None, article_url
         # Legacy/rubric posts may not have a dedicated lead. Remove navigation,
         # hashtags and hidden detail blocks before using a compact fallback.
         fallback = re.sub(r"<tg-spoiler>.*?</tg-spoiler>", "", str(caption or ""), flags=re.S | re.I)
-        fallback = re.sub(r"<a\s+href=[""'][^""']+[""'][^>]*>.*?</a>", "", fallback, flags=re.S | re.I)
+        fallback = re.sub(r"<a\b[^>]*>.*?</a>", "", fallback, flags=re.S | re.I)
         body = re.sub(r"\s+", " ", plain(fallback)).strip()
     if not body:
         body = plain(full_text or "Подробности — по ссылке.")
