@@ -90,6 +90,17 @@ class NewsMudsTests(unittest.TestCase):
         self.assertNotIn("Меня принесли в жертву вампиру", body)
         self.assertIn("Манга положила конец", body)
 
+    def test_discord_preview_strips_rubric_before_duplicate_headline(self):
+        caption = ("<b>🏢 ЗА КАДРОМ СТУДИЙ</b>\\n\\n"
+                   "<b>Studio Trigger разрабатывает новый оригинальный аниме-фильм, "
+                   "ориентированный на мировую аудиторию</b>\\n\\n"
+                   "Studio Trigger разрабатывает новый оригинальный аниме-фильм, "
+                   "ориентированный на мировую аудиторию. Проект находится в разработке.")
+        title, body = discord_preview(caption)
+        self.assertIn("Studio Trigger разрабатывает новый оригинальный", title)
+        self.assertNotIn("Studio Trigger разрабатывает новый оригинальный", body)
+        self.assertIn("Проект находится в разработке.", body)
+
     def test_discord_preview_compacts_birthday_digest(self):
         caption = ("<b>Chopper Tony Tony</b>\n"
                    "🎂 АНИМЕ-КАЛЕНДАРЬ: ДНИ РОЖДЕНИЯ ПЕРСОНАЖЕЙ 24.12.2026 · "
