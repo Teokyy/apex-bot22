@@ -2,7 +2,7 @@ import unittest
 
 from app.main import (
     clean, plain, relevant_anime, classify_anime, is_russian,
-    score_news, extract_tags, entry_age_hours, editorial_summary, extract_post_title, discord_preview,
+    score_news, extract_tags, entry_age_hours, editorial_summary, extract_post_title, discord_preview, format_caption,
 )
 
 
@@ -49,12 +49,31 @@ class NewsMudsTests(unittest.TestCase):
     def test_editorial_summary_is_short_and_does_not_repeat_article(self):
         summary = "Первый важный факт. Второй важный факт. Третий подробный факт. Четвёртый факт."
         rendered = editorial_summary(summary, "anime")
-        self.assertIn("<b>Коротко</b>", rendered)
+        self.assertIn("<b>⚡ Главное</b>", rendered)
         self.assertIn("Первый важный факт.", rendered)
         self.assertIn("Второй важный факт.", rendered)
         self.assertNotIn("Дополнительные подробности", rendered)
         self.assertNotIn("Третий подробный факт.", rendered)
         self.assertIn("__TELEGRAPH_LINK__", rendered)
+
+    def test_telegram_summary_removes_repeated_headline(self):
+        rendered = editorial_summary(
+            "Новый трейлер уже вышел. В нём показали главного героя и дату премьеры.",
+            "anime", title="Новый трейлер уже вышел"
+        )
+        self.assertNotIn("Новый трейлер уже вышел", rendered)
+        self.assertIn("В нём показали главного героя", rendered)
+
+    def test_telegram_caption_includes_editorial_context(self):
+        rendered = format_caption(
+            "anime", "Anime News Network", "Новый сезон анонсирован",
+            "Студия подтвердила продолжение. Премьера состоится осенью.",
+            "New season announced", "https://example.com/news",
+            editorial_reason="Подтверждён официальный анонс нового сезона."
+        )
+        self.assertIn("⚡ Главное", rendered)
+        self.assertIn("💡 <b>Почему важно</b>", rendered)
+        self.assertIn("Подтверждён официальный анонс", rendered)
 
     def test_post_title_skips_rubric_label(self):
         caption = "<b>✨ АНИМЕ</b>\n\n<b>Цуномаки Ватаме выпускает новую песню</b>"
