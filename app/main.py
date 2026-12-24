@@ -660,9 +660,24 @@ async def publish_discord(session, channel_key, caption, photo=None, article_url
 
     title_match = re.search(r"<b>(.*?)</b>", caption, re.S | re.I)
     title = html.unescape(plain(title_match.group(1))) if title_match else "Новости"
-    body_source = full_text or caption
-    body = re.sub(r"</?tg-spoiler>", "", str(body_source), flags=re.I)
-    body = re.sub(r"\s+", " ", plain(body)).strip()
+    # Discord is a preview, not a second copy of the full article. Prefer the
+    # short editorial lead from the Telegram caption; full context stays on Telegraph.
+    short_match = re.search(
+        r"<b>Коротко</b>\s*(.*?)(?=__TELEGRAPH_LINK__|<tg-spoiler>|📖\s*<a|━━━━━━━━|$)",
+        str(caption or ""), re.S | re.I
+    )
+    if short_match:
+        body = re.sub(r"\s+", " ", plain(short_match.group(1))).strip()
+    else:
+        # Legacy/rubric posts may not have a dedicated lead. Remove navigation,
+        # hashtags and hidden detail blocks before using a compact fallback.
+        fallback = re.sub(r"<tg-spoiler>.*?</tg-spoiler>", "", str(caption or ""), flags=re.S | re.I)
+        fallback = re.sub(r"<a\s+href=[""'][^""']+[""'][^>]*>.*?</a>", "", fallback, flags=re.S | re.I)
+        body = re.sub(r"\s+", " ", plain(fallback)).strip()
+    if not body:
+        body = plain(full_text or "Подробности — по ссылке.")
+    if len(body) > 520:
+        body = body[:519].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
     # Do not include source URL: syndicated copies often use different URLs but
     # carry the same editorial text and image. They must produce one Discord post.
     fingerprint = hashlib.sha256(
@@ -1335,33 +1350,22 @@ async def steam_game_info(session, original_title, original_summary):
         log.warning("Steam lookup failed for %r", query, exc_info=True)
         return ""
 
-def editorial_summary(summary, channel, max_chars=470):
-    """Separate the lead from additional context; reserve a slot for the full article link."""
+def editorial_summary(summary, channel, max_chars=360):
+    """Return a genuinely short feed preview; the complete article lives on Telegraph."""
     value = plain(summary)
     if not value:
-        return "<i>Подробности — в первоисточнике.</i>"
+        return "<b>Коротко</b>\nПодробности — в полном материале."
     sentences = [x.strip() for x in re.split(r"(?<=[.!?…])\s+", value) if x.strip()]
     if not sentences:
         sentences = [value]
     lead = " ".join(sentences[:2])
-    if len(lead) > 250:
-        lead = lead[:247].rsplit(" ", 1)[0] + "…"
-    remaining_sentences = sentences[2:]
-    if remaining_sentences and remaining_sentences[0].casefold() in {x.casefold() for x in sentences[:2]}:
-        remaining_sentences = remaining_sentences[1:]
-    remaining = " ".join(remaining_sentences)
-    if not remaining:
-        remaining = "Дополнительные факты, контекст и продолжение — в полном материале."
-    hidden_limit = max(120, max_chars - len(lead))
-    if len(remaining) > hidden_limit:
-        cut = remaining.rfind(" ", 0, hidden_limit - 1)
-        if cut < hidden_limit // 2:
-            cut = hidden_limit - 1
-        remaining = remaining[:cut].rstrip(" ,;:") + "…"
-    return (f"<b>Коротко</b>\n{html.escape(lead)}\n\n"
-            f"__TELEGRAPH_LINK__\n\n"
-            f"<tg-spoiler>📖 <b>Дополнительные подробности</b>\n{html.escape(remaining)}</tg-spoiler>")
-
+    limit = max(180, min(420, int(max_chars)))
+    if len(lead) > limit:
+        cut = lead.rfind(" ", 0, limit - 1)
+        if cut < limit // 2:
+            cut = limit - 1
+        lead = lead[:cut].rstrip(" ,;:") + "…"
+    return f"<b>Коротко</b>\n{html.escape(lead)}\n\n__TELEGRAPH_LINK__"
 
 def format_caption(channel, source, title, summary, original_title, link, anime_extra="", trailer_link="", special_type=""):
     if special_type == "giveaway":
