@@ -690,8 +690,10 @@ def discord_preview(caption, full_text=""):
     else:
         fallback = re.sub(r"<tg-spoiler>.*?</tg-spoiler>", "", raw, flags=re.S | re.I)
         fallback = re.sub(r"<a\b[^>]*>.*?</a>", "", fallback, flags=re.S | re.I)
+        # Captions begin with two bold lines: the rubric/category and the title.
+        # Remove both before evaluating the actual summary, including emoji-led rubrics.
+        fallback = re.sub(r"^\s*(?:<b>.*?</b>\s*)+", "", fallback, count=1, flags=re.S | re.I)
         body = re.sub(r"\s+", " ", plain(fallback)).strip()
-        # Remove rubric and headline from the fallback body.
         body = re.sub(r"^\s*" + re.escape(title) + r"\s*", "", body, count=1, flags=re.I).strip()
         max_chars = 240
 
