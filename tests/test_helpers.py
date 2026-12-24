@@ -32,9 +32,9 @@ class NewsMudsTests(unittest.TestCase):
     def test_high_value_game_announcement_scores(self):
         self.assertGreaterEqual(score_news("gaming", "New RPG sequel officially announced with first trailer", "The new game gets a release date."), 70)
 
-    def test_game_review_and_discount_are_filtered(self):
+    def test_game_review_is_filtered_and_discount_is_scored(self):
         self.assertEqual(score_news("gaming", "Our review of the latest PC game", "A detailed review and benchmark."), 0)
-        self.assertEqual(score_news("gaming", "Steam discount sale this weekend", "Huge discount on games."), 0)
+        self.assertGreaterEqual(score_news("gaming", "Steam discount sale this weekend", "Huge discount on games."), 50)
 
     def test_game_hashtag_contains_franchise(self):
         tags = extract_tags("gaming", "Cyberpunk 2077 expansion release date announced", "Дата выхода дополнения")
