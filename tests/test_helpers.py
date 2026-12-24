@@ -57,13 +57,13 @@ class NewsMudsTests(unittest.TestCase):
         self.assertIn("__TELEGRAPH_LINK__", rendered)
 
     def test_post_title_skips_rubric_label(self):
-        caption = "<b>✨ АНИМЕ</b>\\n\\n<b>Цуномаки Ватаме выпускает новую песню</b>"
+        caption = "<b>✨ АНИМЕ</b>\n\n<b>Цуномаки Ватаме выпускает новую песню</b>"
         self.assertEqual(extract_post_title(caption), "Цуномаки Ватаме выпускает новую песню")
 
     def test_discord_preview_removes_repeated_headline(self):
-        caption = ("<b>✨ АНИМЕ</b>\\n\\n"
-                   "<b>Меня принесли в жертву вампиру, но вместо этого он меня портит!</b>\\n\\n"
-                   "<b>Коротко</b>\\n"
+        caption = ("<b>✨ АНИМЕ</b>\n\n"
+                   "<b>Меня принесли в жертву вампиру, но вместо этого он меня портит!</b>\n\n"
+                   "<b>Коротко</b>\n"
                    "Меня принесли в жертву вампиру, но вместо этого он меня портит! "
                    "Манга положила конец манге Square Enix UP! __TELEGRAPH_LINK__")
         title, body = discord_preview(caption)
@@ -72,7 +72,7 @@ class NewsMudsTests(unittest.TestCase):
         self.assertIn("Манга положила конец", body)
 
     def test_discord_preview_compacts_birthday_digest(self):
-        caption = ("<b>Chopper Tony Tony</b>\\n"
+        caption = ("<b>Chopper Tony Tony</b>\n"
                    "🎂 АНИМЕ-КАЛЕНДАРЬ: ДНИ РОЖДЕНИЯ ПЕРСОНАЖЕЙ 24.12.2026 · "
                    "персонажи, чья дата рождения указана на AniList — ONE PIECE, Naruto...")
         title, body = discord_preview(caption)
