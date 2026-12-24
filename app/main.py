@@ -1403,24 +1403,37 @@ async def steam_game_info(session, original_title, original_summary):
         log.warning("Steam lookup failed for %r", query, exc_info=True)
         return ""
 
-def editorial_summary(summary, channel, max_chars=360):
-    """Return a genuinely short feed preview; the complete article lives on Telegraph."""
+def editorial_summary(summary, channel, max_chars=360, title=""):
+    """Build a compact Telegram lead without repeating the headline."""
     value = plain(summary)
     if not value:
-        return "<b>Коротко</b>\nПодробности — в полном материале."
+        return "<b>⚡ Главное</b>\nПодробности — в полном материале."
     sentences = [x.strip() for x in re.split(r"(?<=[.!?…])\s+", value) if x.strip()]
     if not sentences:
         sentences = [value]
-    lead = " ".join(sentences[:2])
+    if title and sentences:
+        norm = lambda text: re.findall(r"[a-zа-яё0-9]+", str(text).casefold())
+        title_words = norm(title)
+        first_words = norm(sentences[0])
+        common = 0
+        for left, right in zip(title_words, first_words):
+            if left != right:
+                break
+            common += 1
+        threshold = min(5, len(title_words), len(first_words))
+        if threshold >= 4 and common >= threshold:
+            sentences = sentences[1:]
+    lead = " ".join(sentences[:2]) or "Подробности — в полном материале."
     limit = max(180, min(420, int(max_chars)))
     if len(lead) > limit:
         cut = lead.rfind(" ", 0, limit - 1)
         if cut < limit // 2:
             cut = limit - 1
         lead = lead[:cut].rstrip(" ,;:") + "…"
-    return f"<b>Коротко</b>\n{html.escape(lead)}\n\n__TELEGRAPH_LINK__"
+    return f"<b>⚡ Главное</b>\n{html.escape(lead)}\n\n__TELEGRAPH_LINK__"
 
-def format_caption(channel, source, title, summary, original_title, link, anime_extra="", trailer_link="", special_type=""):
+
+def format_caption(channel, source, title, summary, original_title, link, anime_extra="", trailer_link="", special_type="", editorial_reason=""):
     if special_type == "giveaway":
         category = "🎁 РАЗДАЧА ИГРЫ"
     elif special_type == "discount":
@@ -1433,15 +1446,18 @@ def format_caption(channel, source, title, summary, original_title, link, anime_
     source_link = f'<a href="{html.escape(link, quote=True)}">Читать полностью ↗</a>'
     discord = '<a href="https://discord.gg/7jmdjDprM">💬 Discord</a>'
     trailer = f' · <a href="{html.escape(trailer_link, quote=True)}">Трейлер</a>' if trailer_link else ""
+    reason = plain(editorial_reason)
+    if len(reason) > 180:
+        reason = reason[:177].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+    reason_block = f"\n\n💡 <b>Почему важно</b>\n<i>{html.escape(reason)}</i>" if reason else ""
     # Compose with a hard budget for Telegram photo captions (1024 chars).
-    # Reduce only the hidden excerpt if escaping/long titles push the caption over the limit.
     detail_budget = 360
     while detail_budget >= 80:
-        body = editorial_summary(summary, channel, max_chars=detail_budget)
+        body = editorial_summary(summary, channel, max_chars=detail_budget, title=title)
         caption = (
             f"<b>{category}</b>\n\n"
             f"<b>{title_html}</b>\n\n"
-            f"{body}\n\n"
+            f"{body}{reason_block}\n\n"
             f"━━━━━━━━━━━━\n"
             f"{tags}\n"
             f"<i>{html.escape(source)}</i> · {source_link}{trailer}\n"
@@ -1764,12 +1780,15 @@ async def collect_channel(session, key):
                     if popularity_match and int(popularity_match.group(1)) <= 500:
                         score = 200
                 trailer_link = await article_trailer_link(session, entry, link, original_title, original_summary)
+                decision = editorial or {}
                 # Shikimori/Steam enrichment is not article reporting; never append it as news details.
-                caption = format_caption(key, source, title, summary, original_title, link, gaming_extra, trailer_link)
+                caption = format_caption(
+                    key, source, title, summary, original_title, link, gaming_extra, trailer_link,
+                    editorial_reason=decision.get("reason", "")
+                )
                 photo = image_url(entry) or await page_image(session, link)
                 parsed_date = entry.get("published_parsed") or entry.get("updated_parsed")
                 published = datetime(*parsed_date[:6], tzinfo=timezone.utc).isoformat() if parsed_date else ""
-                decision = editorial or {}
                 conn.execute("""INSERT OR IGNORE INTO queue
                     (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status,full_text,
                      editorial_tier,content_type,rubric,editorial_reason,editorial_confidence,original_title)
