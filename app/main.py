@@ -646,6 +646,16 @@ async def page_image(session, link):
     return None
 
 
+def extract_post_title(caption):
+    """The first bold line is the rubric; the second is the actual headline."""
+    titles = re.findall(r"<b>(.*?)</b>", str(caption or ""), re.S | re.I)
+    if len(titles) >= 2:
+        return html.unescape(plain(titles[1])).strip()
+    if titles:
+        return html.unescape(plain(titles[0])).strip()
+    return plain(caption or "").strip()[:150]
+
+
 DISCORD_WEBHOOKS = {
     "anime": os.getenv("DISCORD_ANIME_WEBHOOK", "").strip(),
     "gaming": os.getenv("DISCORD_GAMING_WEBHOOK", "").strip(),
@@ -658,8 +668,7 @@ async def publish_discord(session, channel_key, caption, photo=None, article_url
         log.info("Discord webhook not configured for %s; skipping mirror", channel_key)
         return
 
-    title_match = re.search(r"<b>(.*?)</b>", caption, re.S | re.I)
-    title = html.unescape(plain(title_match.group(1))) if title_match else "Новости"
+    title = extract_post_title(caption) or "Новости"
     # Discord is a preview, not a second copy of the full article. Prefer the
     # short editorial lead from the Telegram caption; full context stays on Telegraph.
     short_match = re.search(
@@ -804,8 +813,7 @@ async def publish_editorial(bot, channel, caption, photo=None, session=None, ful
             conn.close()
     if session and len(plain(article_body)) > 160:
         try:
-            title_match = re.search(r"<b>(.*?)</b>", caption, re.S)
-            article_title = html.unescape(plain(title_match.group(1))) if title_match else plain(caption)[:120]
+            article_title = extract_post_title(caption) or plain(caption)[:120]
             # The first paragraph/sentences are the deck; the complete body remains in Telegraph.
             deck = re.split(r"(?<=[.!?…])\s+", plain(article_body), maxsplit=2)[0]
             article_url = await create_telegraph_article(
