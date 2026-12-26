@@ -90,6 +90,20 @@ class NewsMudsTests(unittest.TestCase):
         self.assertNotIn("Меня принесли в жертву вампиру", body)
         self.assertIn("Манга положила конец", body)
 
+    def test_discord_preview_parses_current_caption_without_repeating_headline(self):
+        caption = format_caption(
+            "anime", "Anime News Network", "Новый трейлер уже вышел",
+            "Новый трейлер уже вышел. В ролике показали героя и дату премьеры.",
+            "New trailer released", "https://example.com/news",
+            editorial_reason="Подтверждён официальный анонс."
+        )
+        title, body = discord_preview(caption)
+        self.assertEqual(title, "Новый трейлер уже вышел")
+        self.assertIn("В ролике показали героя", body)
+        self.assertNotIn("Новый трейлер уже вышел", body)
+        self.assertNotIn("Почему важно", body)
+        self.assertNotIn("АНИМЕ", body)
+
     def test_discord_preview_compacts_birthday_digest(self):
         caption = ("<b>Chopper Tony Tony</b>\n"
                    "🎂 АНИМЕ-КАЛЕНДАРЬ: ДНИ РОЖДЕНИЯ ПЕРСОНАЖЕЙ 24.12.2026 · "
