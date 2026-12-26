@@ -681,7 +681,8 @@ def discord_preview(caption, full_text=""):
         return title, body
 
     short_match = re.search(
-        r"<b>Коротко</b>\s*(.*?)(?=__TELEGRAPH_LINK__|<tg-spoiler>|📖\s*<a|━━━━━━━━|$)",
+        r"<b>(?:⚡\s*)?(?:Коротко|Главное)</b>\s*"
+        r"(.*?)(?=__TELEGRAPH_LINK__|<tg-spoiler>|📖\s*<a|💡\s*<b>|━━━━━━━━|$)",
         raw, re.S | re.I
     )
     if short_match:
