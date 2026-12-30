@@ -33,7 +33,9 @@ Deploy the `main` branch to Railway. Mount a persistent volume at `/data` and co
 - `EDITORIAL_MIN_AUTO_PUBLISH_SCORE=55` — minimum AI score for automatic publication; lower-scoring items are held/rejected
 - `PORT=8080`
 
-When the editorial API is configured, broad relevant candidates are sent to the AI editor after article extraction. The editor labels factual news vs opinion/review/guide/rumor/advertising, assigns S/A/B/C/D and a 0–100 score, and stores its rationale and confidence. C items are held for review; D and non-news items are not published. Without the API key, the legacy heuristic filter remains active and broad discovery is not enabled.
+When the editorial API is configured, broad relevant candidates are sent to the AI editor after article extraction. The editor labels factual news vs opinion/review/guide/rumor/advertising, assigns S/A/B/C/D and a 0–100 score, and stores its rationale and confidence. C items are held for review; D and non-news items are not published. Without an available editorial provider, ordinary news waits rather than publishing unreviewed content. A single review also returns the Russian headline and two-sentence lead. Filters reject irrelevant merchandise, tourist stories and author bios; duplicates are checked across regular news and rubrics. Existing pending articles from before the quality upgrade are held for review, not deleted.
+
+`DAILY_EDITORIAL_CAP=6` is the maximum editorial publications per channel per local day including scheduled rubrics. Automatic daily rubrics rotate one per channel (weekly anime schedule on Monday); admin-triggered rubrics remain available subject to the same cap. Suggested production pacing is 120 minutes between ordinary items; collection stops when a channel has reached its cap or enough queued stories. The editorial floor is 70/100, confidence ≥0.70, with complete Russian headline and lead. The same image, color, and source-linked card layout is retained.
 
 Add the bot as an administrator to both channels with permission to post messages.
 
@@ -42,7 +44,7 @@ Add the bot as an administrator to both channels with permission to post message
 - `/id` — show your Telegram numeric ID
 - `/status` — pause state, queue sizes and intervals
 - `/queue` — up to 12 next stories with their editorial scores
-- `/setpostinterval 2|5|10` — change publishing pace for the current process
+- `/setpostinterval 2|5|10|90|120` — change publishing pace for the current process
 - `/pause [anime|gaming|all]` — pause collection and publication for a channel
 - `/resume [anime|gaming|all]` — resume a channel
 - `/sources` — list RSS sources

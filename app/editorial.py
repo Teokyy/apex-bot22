@@ -30,7 +30,9 @@ SYSTEM_PROMPT = """Ты — строгий выпускающий редакто
 Не завышай балл только из-за популярности франшизы: небольшая студия может сообщить важный факт.
 Мнение/обзор/гайд/реклама не должны попадать в новостную ленту. Слух без надёжного подтверждения — не выше C.
 Верни только JSON-объект со схемой:
-{"score":0,"tier":"D","content_type":"news|opinion|review|guide|rumor|advertisement|other","rubric":"короткая рубрика","reason":"одно-два предложения по-русски","confidence":0.0,"is_factual_news":false}
+{"score":0,"tier":"D","content_type":"news|opinion|review|guide|rumor|advertisement|other","rubric":"короткая рубрика","reason":"одно-два предложения по-русски","confidence":0.0,"is_factual_news":false,"headline_ru":"краткий русский заголовок 10–100 символов","lead_ru":"1–2 законченных предложения по-русски, до 300 символов"}
+Для AniMuds выбирай анонсы, продолжения, трейлеры, даты выхода, завершения и важные события аниме/манги. Не включай туризм, горячие источники, сувениры, плюшевые игрушки, коллаборационный мерч. Для GameMuds выбирай релизы, значимые обновления, студии, киберспорт, бесплатные игры и действительно важное игровое железо, не чайные сервизы, нерелевантные компьютерные эксперименты или биографии журналистов.
+headline_ru и lead_ru должны передавать главное событие и конкретные факты из статьи: кто, что, дата/платформа, если подтверждены; никаких рекламных вступлений, обрыва, многоточий, выдумок, повторения заголовка или биографии автора. Отличай фанатский мод от официального DLC; не приписывай студии работу фанатов. Названия сохраняй узнаваемыми. Если новость не заслуживает отдельной публикации в канале с 4–6 постами в день, оцени ниже 70.
 Шкала: S=90-100 исключительное событие; A=75-89 очень важно; B=55-74 достойно публикации; C=35-54 второстепенно/нужна проверка; D=0-34 не публиковать.
 Если content_type не news или is_factual_news=false, ограничь score максимумом 34, кроме подтверждённой новости о самом факте существования слуха/утечки — её всё равно оценивай осторожно.
 """
@@ -90,7 +92,7 @@ async def _request_review(session, provider, url, key, model, payload):
     kind = str(result.get("content_type", "other")).lower()
     if kind not in {"news", "opinion", "review", "guide", "rumor", "advertisement", "other"}:
         kind = "other"
-    factual = bool(result.get("is_factual_news", False))
+    factual = result.get("is_factual_news") is True
     if kind != "news" or not factual:
         score = min(score, 34)
     if kind == "rumor":
@@ -106,6 +108,8 @@ async def _request_review(session, provider, url, key, model, payload):
         "reason": str(result.get("reason", ""))[:500],
         "confidence": max(0.0, min(1.0, float(result.get("confidence", 0.0)))),
         "is_factual_news": factual,
+        "headline_ru": str(result.get("headline_ru") or "").strip(),
+        "lead_ru": str(result.get("lead_ru") or "").strip(),
     }
 
 _REVIEW_SEMAPHORE = asyncio.Semaphore(1)
