@@ -68,6 +68,25 @@ def usable_editorial(decision,minimum=70):
         and not h.endswith(('…','...')) and len(complete_lead(lead,h))>=40 and not author_bio(lead))
 
 
+URGENT_CUE=re.compile(r"\b(?:officially announced|announces?|confirmed|first trailer|release date|launch(?:es|ed)? today|out now|available now|new season|sequel|major update|world premiere|acqui(?:res|sition)|shut(?:s|ting)? down|cancel(?:led|ed)|delay(?:ed)?|unexpected|surprise launch|release(?:s|d) (?:on|today))\b|официально|подтвердил|анонс|дата выхода|первый трейлер|сегодня выш|новый сезон|закрыва|отмен|перенос|приобрет|新作|発表|公開|放送決定|制作決定",re.I)
+NO_URGENT=re.compile(r"\b(?:rumou?r|leak|reportedly|allegedly|opinion|review|wishlist|speculation|thinks|wants to)\b|слух|утечк|предположен|обзор|мнение",re.I)
+
+def urgent_candidate(channel,title,age_hours):
+    return (age_hours is not None and 0<=age_hours<=6 and bool(URGENT_CUE.search(str(title))) and not NO_URGENT.search(str(title)) and not off_topic_title(channel,title))
+
+def verified_urgent(decision,minimum=70):
+    return usable_editorial(decision,minimum) and decision.get('is_urgent') is True and decision.get('score',0)>=90 and decision.get('confidence',0)>=.90
+
+def reserve_urgent_review(conn,channel,now,tz,limit):
+    local_date=now.astimezone(tz).date().isoformat();key='urgent_reviews:'+channel+':'+local_date
+    conn.commit();conn.execute('BEGIN IMMEDIATE')
+    try:
+        row=conn.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone();used=int(row[0]) if row else 0
+        if used>=limit:conn.rollback();return False
+        conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)',(key,str(used+1)));conn.commit();return True
+    except Exception:conn.rollback();raise
+
+
 def day_bounds(now,tz):
     local=now.astimezone(tz); start=local.replace(hour=0,minute=0,second=0,microsecond=0)
     return start.astimezone(timezone.utc).isoformat(), (start+timedelta(days=1)).astimezone(timezone.utc).isoformat()
@@ -84,11 +103,11 @@ def count_today(conn,channel,now,tz):
     return conn.execute('SELECT COUNT(*) FROM telegram_publications WHERE channel=? AND posted_at>=? AND posted_at<?',(channel,start,end)).fetchone()[0]+conn.execute("SELECT COUNT(*) FROM editorial_publications WHERE channel=? AND source_url='' AND posted_at>=? AND posted_at<?",(channel,start,end)).fetchone()[0]
 
 
-def reserve_publication(conn,channel,title,source_url,now,tz,cap):
+def reserve_publication(conn,channel,title,source_url,now,tz,cap,urgent=False,urgent_extra=2):
     """Durable atomic reservation. Count existing source publications plus new no-source items."""
     conn.execute('BEGIN IMMEDIATE')
     try:
-        if cap and count_today(conn,channel,now,tz)>=cap:conn.rollback();return 'cap'
+        if cap and count_today(conn,channel,now,tz)>=cap+(urgent_extra if urgent else 0):conn.rollback();return 'cap'
         if source_url and conn.execute('SELECT 1 FROM telegram_publications WHERE source_url=?',(source_url,)).fetchone():conn.rollback();return 'duplicate'
         # Short window avoids conflating later developments of the same franchise.
         rows=conn.execute('SELECT title FROM editorial_publications WHERE channel=? AND posted_at>=? ORDER BY posted_at DESC LIMIT 200',(channel,(now-timedelta(hours=48)).isoformat())).fetchall()

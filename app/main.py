@@ -18,7 +18,7 @@ import feedparser
 import trafilatura
 from app.editorial import review_story, translate_to_russian, configured as editorial_ai_configured, MIN_AUTO_PUBLISH_SCORE
 from app.rubrics import classify_game_rubric, is_anniversary_material
-from app.quality import off_topic_title, author_bio, complete_lead, usable_editorial, same_headline, prepare_history, count_today, reserve_publication
+from app.quality import off_topic_title, author_bio, complete_lead, usable_editorial, same_headline, prepare_history, count_today, reserve_publication, urgent_candidate, verified_urgent, reserve_urgent_review
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -38,6 +38,10 @@ MAX_PER_FEED = max(3, int(os.getenv("MAX_POSTS_PER_FEED", "12")))
 MAX_EDITORIAL_REVIEWS_PER_CYCLE = max(1, int(os.getenv("MAX_EDITORIAL_REVIEWS_PER_CYCLE", "5")))
 DAILY_CAP = max(1, min(12, int(os.getenv("DAILY_EDITORIAL_CAP", "6"))))
 QUALITY_SCORE = max(MIN_AUTO_PUBLISH_SCORE, 70)
+URGENT_POLL = max(15,min(60,int(os.getenv("URGENT_POLL_INTERVAL_MINUTES","30"))))
+URGENT_EXTRA = max(0,min(2,int(os.getenv("URGENT_EXTRA_POSTS","2"))))
+URGENT_REVIEW_BUDGET = max(1,min(6,int(os.getenv("URGENT_DAILY_REVIEW_BUDGET","4"))))
+URGENT_SOURCES = {"anime":{"Anime News Network","Anime Corner","Crunchyroll News","MyAnimeList","AnimeAnime.jp (日本語)"},"gaming":{"Steam","Gematsu","IGN Games","Video Games Chronicle","Xbox Wire","PlayStation Blog"}}
 TRANSLATE = os.getenv("TRANSLATE_TO_RUSSIAN", "true").lower() not in ("0", "false", "no")
 HTTP_TIMEOUT = aiohttp.ClientTimeout(total=25, connect=10)
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; NewsMuds/1.0; +https://github.com/Teokyy/apex-bot22)"}
@@ -198,6 +202,7 @@ def db():
         "editorial_reason": "TEXT NOT NULL DEFAULT ''",
         "editorial_confidence": "REAL NOT NULL DEFAULT 0",
         "quality_version": "INTEGER NOT NULL DEFAULT 0",
+        "urgent": "INTEGER NOT NULL DEFAULT 0",
     }.items():
         if column not in queue_columns:
             conn.execute(f"ALTER TABLE queue ADD COLUMN {column} {definition}")
@@ -837,14 +842,14 @@ async def send_long_text(bot, channel, text_value):
         await bot.send_message(channel, chunk, disable_web_page_preview=True)
 
 
-async def publish_editorial(bot, channel, caption, photo=None, session=None, full_text="", source_url=""):
+async def publish_editorial(bot, channel, caption, photo=None, session=None, full_text="", source_url="", urgent=False):
     """Publish a compact Telegram summary with the full article link directly beneath it."""
     article_url = ""
     channel_key = "anime" if channel == CHANNELS.get("anime") else "gaming"
     article_body = str(full_text or "").strip()
     conn = db()
     try:
-        reservation = reserve_publication(conn, channel_key, extract_post_title(caption), clean(source_url) if source_url else "", datetime.now(timezone.utc), EDITORIAL_TZ, DAILY_CAP)
+        reservation = reserve_publication(conn, channel_key, extract_post_title(caption), clean(source_url) if source_url else "", datetime.now(timezone.utc), EDITORIAL_TZ, DAILY_CAP, urgent=urgent, urgent_extra=URGENT_EXTRA)
     finally:
         conn.close()
     if reservation != "reserved":
@@ -1650,7 +1655,7 @@ def recent_duplicate_exists(conn, channel, title, summary="", exclude_url="", po
             return True
     return False
 
-async def collect_channel(session, key):
+async def collect_channel(session, key, urgent_only=False):
     conn = db()
     added = 0
     try:
@@ -1679,6 +1684,8 @@ async def collect_channel(session, key):
                         if isinstance(block, dict) and block.get("value")
                     )
                     summary = content_text or plain(entry.get("summary") or entry.get("description"))
+                    if urgent_only and not urgent_candidate(key,title,age_hours):
+                        continue  # preserve nonurgent items for normal polling
                     score = score_news(key, title, summary)
                     if not off_topic_title(key, title) and (score or (editorial_ai_configured() and broad_candidate(key, title, summary))):
                         # Broad candidates are not auto-approved; the editorial judge decides their value.
@@ -1689,14 +1696,15 @@ async def collect_channel(session, key):
             except Exception as exc:
                 log.warning("RSS source failed: %s (%s)", source, str(exc)[:180])
                 return []
-        batches = await asyncio.gather(*(load_source(source, feed_url) for source, feed_url in FEEDS[key]))
+        feeds = [item for item in FEEDS[key] if not urgent_only or item[0] in URGENT_SOURCES[key]]
+        batches = await asyncio.gather(*(load_source(source, feed_url) for source, feed_url in feeds))
         candidates = [item for batch in batches for item in batch]
         conn.commit()
         # Highest-value stories first; close scores retain newest-first ordering.
         candidates.sort(key=lambda item: (item[0], getattr(item[2], "published_parsed", None) or (0,)*9), reverse=True)
         editorial_reviews = 0
         for score, source, entry, link, original_title, original_summary in candidates:
-            if editorial_reviews >= MAX_EDITORIAL_REVIEWS_PER_CYCLE:
+            if editorial_reviews >= (1 if urgent_only else MAX_EDITORIAL_REVIEWS_PER_CYCLE):
                 log.info("Editorial review budget reached for %s (%d); remaining candidates stay unseen for next cycle", key, editorial_reviews)
                 break
             try:
@@ -1721,6 +1729,8 @@ async def collect_channel(session, key):
                 if len(plain(source_text)) < 120 or not article_text_matches_title(original_title, source_text):
                     log.info("Skip article without substantial title-relevant content (%s): %s", key, link)
                     continue
+                if urgent_only and not reserve_urgent_review(conn,key,datetime.now(timezone.utc),EDITORIAL_TZ,URGENT_REVIEW_BUDGET):
+                    log.info("Urgent review budget exhausted for %s",key);break
                 editorial_reviews += 1
                 editorial = await review_story(
                     session, key, original_title, source_text, source_name=source, heuristic_score=score
@@ -1755,13 +1765,23 @@ async def collect_channel(session, key):
                         conn.commit()
                         continue
                 title = editorial["headline_ru"]
+                is_urgent = bool(urgent_candidate(key,original_title,entry_age_hours(entry)) and verified_urgent(editorial,QUALITY_SCORE))
                 lead = complete_lead(editorial["lead_ru"], title)
-                try:
-                    summary = await translate_ru_required(session, source_text[:5200], context="article body") if source_text else ""
-                except Exception as exc:
-                    log.warning("Article translation unavailable; preserving remaining %s candidates for retry: %s", key, str(exc)[:160])
-                    break
-                trailer_link = await article_trailer_link(session, entry, link, original_title, original_summary)
+                if urgent_only and not is_urgent and count_today(conn,key,datetime.now(timezone.utc),EDITORIAL_TZ)>=DAILY_CAP:
+                    # No ordinary slots left. Preserve the audit trace, avoid translation/API expense.
+                    conn.execute("INSERT OR IGNORE INTO queue(url,channel,caption,score,title,source,created_at,status,full_text,editorial_tier,content_type,editorial_reason,editorial_confidence,original_title) VALUES (?,?, '',?,?,?,?,'review',?,?,?,?,?,?)",(link,key,score,title,source,datetime.now(timezone.utc).isoformat(),source_text,editorial["tier"],editorial["content_type"],editorial["reason"],editorial["confidence"],original_title))
+                    conn.commit();continue
+                if is_urgent:
+                    # First alert is self-contained and links to the original source. No long translation or Telegraph delay.
+                    summary = ""
+                    trailer_link = ""
+                else:
+                    try:
+                        summary = await translate_ru_required(session, source_text[:5200], context="article body") if source_text else ""
+                    except Exception as exc:
+                        log.warning("Article translation unavailable; preserving remaining %s candidates for retry: %s", key, str(exc)[:160])
+                        break
+                    trailer_link = await article_trailer_link(session, entry, link, original_title, original_summary)
                 decision = editorial or {}
                 # Shikimori/Steam enrichment is not article reporting; never append it as news details.
                 caption = format_caption(
@@ -1773,15 +1793,16 @@ async def collect_channel(session, key):
                 published = datetime(*parsed_date[:6], tzinfo=timezone.utc).isoformat() if parsed_date else ""
                 conn.execute("""INSERT OR IGNORE INTO queue
                     (url,channel,caption,photo,score,title,tags,source,published_at,created_at,status,full_text,
-                     editorial_tier,content_type,rubric,editorial_reason,editorial_confidence,original_title,quality_version)
-                    VALUES (?,?,?,?,?,?,?,?,?,?, 'pending', ?,?,?,?,?,?,?,1)""",
+                     editorial_tier,content_type,rubric,editorial_reason,editorial_confidence,original_title,quality_version,urgent)
+                    VALUES (?,?,?,?,?,?,?,?,?,?, 'pending', ?,?,?,?,?,?,?,1,?)""",
                     (link, key, caption, photo, score, title, extract_tags(key, original_title, title), source,
                      published, datetime.now(timezone.utc).isoformat(), summary,
                      decision.get("tier", ""), decision.get("content_type", "news"),
                      decision.get("rubric", ""), decision.get("reason", ""),
-                     decision.get("confidence", 0.0), original_title))
+                     decision.get("confidence", 0.0), original_title, int(is_urgent)))
                 if conn.execute("SELECT changes()").fetchone()[0] > 0:
                     added += 1
+                    if is_urgent: log.info("Verified urgent S-tier story queued (%s): %s", key,title)
                 conn.commit()
             except Exception:
                 log.exception("Could not prepare queued item: %s", link)
@@ -2099,19 +2120,28 @@ async def genre_digest_worker(bot, session):
             await asyncio.sleep(60)
 
 async def collect_worker(session):
+    last_normal=-float("inf")
     while True:
+        now_mono=asyncio.get_running_loop().time(); normal_due=now_mono-last_normal>=POLL_INTERVAL*60
+        if normal_due:last_normal=now_mono
         for key in ("anime", "gaming"):
-            if not PAUSED[key]:
-                try:
-                    with closing(db()) as check_conn:
-                        if count_today(check_conn,key,datetime.now(timezone.utc),EDITORIAL_TZ)>=DAILY_CAP or pending_count(check_conn,key)>=DAILY_CAP:
-                            continue
-                    await collect_channel(session, key)
-                    if key == "gaming":
-                        await collect_store_promotions(session)
-                except Exception:
-                    log.exception("Collection failed for %s", key)
-        await asyncio.sleep(POLL_INTERVAL * 60)
+            if PAUSED[key]:continue
+            try:
+                with closing(db()) as check_conn:
+                    daily=count_today(check_conn,key,datetime.now(timezone.utc),EDITORIAL_TZ)
+                    normal_room=daily<DAILY_CAP and pending_count(check_conn,key)<DAILY_CAP
+                    urgent_room=daily<DAILY_CAP+URGENT_EXTRA
+                    setting_key='urgent_reviews:'+key+':'+datetime.now(EDITORIAL_TZ).date().isoformat()
+                    review_room=int(setting(check_conn,setting_key,'0'))<URGENT_REVIEW_BUDGET
+                if normal_due and normal_room:
+                    await collect_channel(session,key)
+                    if key=="gaming":await collect_store_promotions(session)
+                elif urgent_room and review_room:
+                    await collect_channel(session,key,urgent_only=True)
+            except Exception:
+                log.exception("Collection failed for %s",key)
+        await asyncio.sleep(min(URGENT_POLL,POLL_INTERVAL)*60)
+
 
 def pending_count(conn, channel):
     return conn.execute("SELECT COUNT(*) FROM queue WHERE status='pending' AND channel=?", (channel,)).fetchone()[0]
@@ -2148,15 +2178,9 @@ async def publish_one(bot, session):
     try:
         now = datetime.now(timezone.utc)
         last = setting(conn, "last_post_at", "")
-        # Legacy urgent scores may bypass pacing, never the channel's daily cap.
-        urgent_row = conn.execute(
-            "SELECT id,url,channel,caption,photo,title,full_text FROM queue "
-            "WHERE status='pending' AND score>=200 AND (published_at='' OR published_at IS NULL OR published_at>=?) "
-            "ORDER BY score DESC, created_at ASC LIMIT 1",
-            ((now - timedelta(hours=48)).isoformat(),)
-        ).fetchone()
-        if urgent_row and (PAUSED.get(urgent_row[2], False) or count_today(conn, urgent_row[2], now, EDITORIAL_TZ)>=DAILY_CAP):
-            urgent_row = None
+        # Strict, fresh S-tier stories may bypass pacing and reserve at most two extra daily slots.
+        urgent_rows=conn.execute("SELECT id,url,channel,caption,photo,title,full_text FROM queue WHERE status='pending' AND urgent=1 AND quality_version=1 AND score>=90 AND editorial_confidence>=0.9 AND content_type='news' AND published_at>=? ORDER BY score DESC, published_at DESC LIMIT 20",((now-timedelta(hours=6)).isoformat(),)).fetchall()
+        urgent_row=next((x for x in urgent_rows if not PAUSED.get(x[2],False) and count_today(conn,x[2],now,EDITORIAL_TZ)<DAILY_CAP+URGENT_EXTRA),None)
         if urgent_row:
             row = urgent_row
             log.info("Urgent publication bypasses cooldown: %s", row[1])
@@ -2193,7 +2217,7 @@ async def publish_one(bot, session):
             log.info("Suppressed duplicate editorial event: %s", title)
             return
         try:
-            outcome = await publish_editorial(bot, CHANNELS[key], caption, photo=photo, session=session, full_text=full_text, source_url=url)
+            outcome = await publish_editorial(bot, CHANNELS[key], caption, photo=photo, session=session, full_text=full_text, source_url=url, urgent=bool(urgent_row))
             if outcome == "cap": return
             if outcome == "duplicate":
                 conn.execute("UPDATE queue SET status='duplicate' WHERE id=?",(item_id,));conn.commit();return
@@ -3046,7 +3070,7 @@ async def test_translation(message):
         await message.answer("Перевод сейчас не работает: " + html.escape(str(exc))[:700])
 
 async def health(_):
-    return web.json_response({"status":"ok","bot_configured":bool(TOKEN),"translation_enabled":TRANSLATE,"poll_interval":POLL_INTERVAL,"post_interval":POST_INTERVAL,"daily_editorial_cap":DAILY_CAP,"quality_score":QUALITY_SCORE})
+    return web.json_response({"status":"ok","bot_configured":bool(TOKEN),"translation_enabled":TRANSLATE,"poll_interval":POLL_INTERVAL,"post_interval":POST_INTERVAL,"daily_editorial_cap":DAILY_CAP,"quality_score":QUALITY_SCORE,"urgent_poll_interval":URGENT_POLL,"urgent_extra_posts":URGENT_EXTRA,"urgent_daily_review_budget":URGENT_REVIEW_BUDGET})
 
 async def main():
     db().close()

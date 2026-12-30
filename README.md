@@ -52,3 +52,7 @@ Add the bot as an administrator to both channels with permission to post message
 - `/testpost anime|gaming|all` — send a clearly marked test message
 
 Only IDs listed in `ADMIN_IDS` can use management commands. SQLite must remain on the persistent `/data` volume.
+
+## Breaking-news lane
+
+`URGENT_POLL_INTERVAL_MINUTES=30` checks a small set of established anime/gaming news and official feeds between ordinary 120-minute cycles. Only known-fresh headlines (≤6 hours) with a concrete urgent-event cue are eligible. The same editorial judge must return factual news, `is_urgent=true`, score ≥90 and confidence ≥0.90 plus the normal headline/lead gate. Such posts skip long-form translation and the regular cooldown, using a concise alert with the original source. `URGENT_EXTRA_POSTS=2` caps emergency overflow at two additional items per channel/day (eight total); ordinary posts never exceed six. `URGENT_DAILY_REVIEW_BUDGET=4` is a persistent per-channel cap on extra AI reviews to bound costs. Nonurgent items remain in the regular workflow. No automatic mass mentions.
