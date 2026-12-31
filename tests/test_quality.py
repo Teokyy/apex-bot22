@@ -35,7 +35,7 @@ class QualityTest(unittest.TestCase):
 
 class PipelineTest(unittest.IsolatedAsyncioTestCase):
  async def test_real_collect_path_uses_one_review_and_editorial_lead(self):
-  with tempfile.TemporaryDirectory() as td, patch.object(main,'DB',td+'/news.db'), patch.object(main,'_DB_SCHEMA_READY',False), patch.object(main,'FEEDS',{'gaming':[('Example','https://example.com/feed')]}), patch.object(main,'MAX_EDITORIAL_REVIEWS_PER_CYCLE',1), patch.object(main,'editorial_ai_configured',return_value=True):
+  with tempfile.TemporaryDirectory() as td, patch.object(main,'DB',td+'/news.db'), patch.object(main,'_DB_SCHEMA_READY',False), patch.object(main,'FEEDS',{'gaming':[('Example','https://example.com/feed')]}), patch.object(main,'MAX_EDITORIAL_REVIEWS_PER_CYCLE',1), patch.object(main,'editorial_ai_configured',return_value=True), patch.object(main,'editorial_provider_available',return_value=True):
    class Response:
     async def __aenter__(self):return self
     async def __aexit__(self,*args):pass

@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import sqlite3
+import time
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
@@ -16,7 +17,7 @@ import aiohttp
 from contextlib import closing
 import feedparser
 import trafilatura
-from app.editorial import review_story, translate_to_russian, configured as editorial_ai_configured, MIN_AUTO_PUBLISH_SCORE
+from app.editorial import review_story, translate_to_russian, configured as editorial_ai_configured, provider_available as editorial_provider_available, MIN_AUTO_PUBLISH_SCORE
 from app.rubrics import classify_game_rubric, is_anniversary_material
 from app.quality import off_topic_title, author_bio, complete_lead, usable_editorial, same_headline, prepare_history, count_today, reserve_publication, urgent_candidate, verified_urgent, reserve_urgent_review
 from aiogram import Bot, Dispatcher
@@ -168,8 +169,9 @@ _DB_SCHEMA_READY = False
 def db():
     global _DB_SCHEMA_READY
     Path(DB).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB, timeout=30)
-    conn.execute("PRAGMA busy_timeout=30000")
+    conn = sqlite3.connect(DB, timeout=1)
+    # Never block the asyncio workers for 30 seconds; transactions below are short.
+    conn.execute("PRAGMA busy_timeout=1000")
     if _DB_SCHEMA_READY:
         return conn
     # WAL mode is persistent; configure it once rather than on every connection.
@@ -1508,7 +1510,9 @@ async def enqueue_store_item(session, conn, source, title, summary, link, photo,
         VALUES (?,?,?,?,?,?,?,?,?,?, 'pending')""",
         (key, "gaming", caption, photo, score, translated_title, tags, source,
          datetime.now(timezone.utc).isoformat(), datetime.now(timezone.utc).isoformat()))
-    return conn.execute("SELECT changes()").fetchone()[0] > 0
+    inserted = conn.execute("SELECT changes()").fetchone()[0] > 0
+    conn.commit()  # The next store item awaits translation/network I/O.
+    return inserted
 
 async def collect_store_promotions(session):
     conn = db()
@@ -1538,6 +1542,7 @@ async def collect_store_promotions(session):
                                             link, photo, "giveaway", 175):
                     added += 1
         except Exception:
+            conn.rollback()
             log.exception("Epic Games Store promotions fetch failed")
 
         # Steam: only free-to-keep offers and deep discounts; permanent free-to-play
@@ -1569,6 +1574,7 @@ async def collect_store_promotions(session):
                                             link, photo, kind, score):
                     added += 1
         except Exception:
+            conn.rollback()
             log.exception("Steam specials fetch failed")
         conn.commit()
         if added:
@@ -1655,7 +1661,24 @@ def recent_duplicate_exists(conn, channel, title, summary="", exclude_url="", po
             return True
     return False
 
+# Temporary extraction failures must not permanently mark a URL as seen or
+# monopolize the front of the queue every urgent polling cycle.
+_ARTICLE_RETRY_AFTER = {}
+
+def defer_article(channel, link, urgent_only=False):
+    now = time.monotonic()
+    if len(_ARTICLE_RETRY_AFTER) >= 2048:
+        for k, expiration in list(_ARTICLE_RETRY_AFTER.items()):
+            if expiration <= now:
+                _ARTICLE_RETRY_AFTER.pop(k, None)
+        if len(_ARTICLE_RETRY_AFTER) >= 2048:
+            _ARTICLE_RETRY_AFTER.pop(next(iter(_ARTICLE_RETRY_AFTER)))
+    _ARTICLE_RETRY_AFTER[(channel, link)] = now + (1800 if urgent_only else 7200)
+
 async def collect_channel(session, key, urgent_only=False):
+    if not editorial_provider_available():
+        log.info("Editorial providers cooling down; skipping %s collection without spending review slots", key)
+        return
     conn = db()
     added = 0
     try:
@@ -1692,8 +1715,11 @@ async def collect_channel(session, key, urgent_only=False):
                         found.append((score or 35, source, entry, link, title, summary))
                     else:
                         conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
+                # No write transaction may cross an await in another feed task.
+                conn.commit()
                 return found
             except Exception as exc:
+                conn.rollback()
                 log.warning("RSS source failed: %s (%s)", source, str(exc)[:180])
                 return []
         feeds = [item for item in FEEDS[key] if not urgent_only or item[0] in URGENT_SOURCES[key]]
@@ -1708,9 +1734,12 @@ async def collect_channel(session, key, urgent_only=False):
                 log.info("Editorial review budget reached for %s (%d); remaining candidates stay unseen for next cycle", key, editorial_reviews)
                 break
             try:
+                if _ARTICLE_RETRY_AFTER.get((key, link), 0) > time.monotonic():
+                    continue
                 if recent_duplicate_exists(conn, key, original_title, original_summary):
                     log.info("Skip syndicated duplicate event (%s): %s", key, original_title)
                     conn.execute("INSERT OR IGNORE INTO seen VALUES (?,?,?)", (link, key, datetime.now(timezone.utc).isoformat()))
+                    conn.commit()
                     continue
                 # RSS descriptions are often only one-line teasers. Fetch the linked article
                 # before drafting so the post contains the actual reporting and context.
@@ -1728,7 +1757,10 @@ async def collect_channel(session, key, urgent_only=False):
                 source_text = article_body if len(article_body) > len(rss_text) else rss_text
                 if len(plain(source_text)) < 120 or not article_text_matches_title(original_title, source_text):
                     log.info("Skip article without substantial title-relevant content (%s): %s", key, link)
+                    defer_article(key, link, urgent_only or urgent_candidate(key, original_title, entry_age_hours(entry)))
                     continue
+                if not editorial_provider_available():
+                    break
                 if urgent_only and not reserve_urgent_review(conn,key,datetime.now(timezone.utc),EDITORIAL_TZ,URGENT_REVIEW_BUDGET):
                     log.info("Urgent review budget exhausted for %s",key);break
                 editorial_reviews += 1
@@ -1779,8 +1811,11 @@ async def collect_channel(session, key, urgent_only=False):
                     try:
                         summary = await translate_ru_required(session, source_text[:5200], context="article body") if source_text else ""
                     except Exception as exc:
-                        log.warning("Article translation unavailable; preserving remaining %s candidates for retry: %s", key, str(exc)[:160])
-                        break
+                        # The editor already returned a factual, complete Russian lead.
+                        # Keep that verified post and the original source; omit the unavailable
+                        # long translation/Telegraph article instead of re-reviewing the story.
+                        log.warning("Long translation unavailable; publishing verified lead and source only (%s)", key)
+                        summary = ""
                     trailer_link = await article_trailer_link(session, entry, link, original_title, original_summary)
                 decision = editorial or {}
                 # Shikimori/Steam enrichment is not article reporting; never append it as news details.
@@ -1805,6 +1840,7 @@ async def collect_channel(session, key, urgent_only=False):
                     if is_urgent: log.info("Verified urgent S-tier story queued (%s): %s", key,title)
                 conn.commit()
             except Exception:
+                conn.rollback()
                 log.exception("Could not prepare queued item: %s", link)
         log.info("Collected %d queued stories for %s", added, key)
     finally:
@@ -2200,8 +2236,11 @@ async def publish_one(bot, session):
                 # End the read snapshot before upgrading this connection to a writer.
                 # In WAL mode a concurrent commit can otherwise cause SQLITE_BUSY_SNAPSHOT.
                 conn.commit()
-                conn.execute("UPDATE queue SET status='expired' WHERE channel=? AND status='pending' AND published_at<>'' AND published_at IS NOT NULL AND published_at<?", (key, (now - timedelta(hours=48)).isoformat()))
-                conn.commit()
+                expiration = (now - timedelta(hours=48)).isoformat()
+                # Avoid acquiring a write lock every twenty seconds for a no-op UPDATE.
+                if conn.execute("SELECT 1 FROM queue WHERE channel=? AND status='pending' AND published_at<>'' AND published_at IS NOT NULL AND published_at<? LIMIT 1", (key, expiration)).fetchone():
+                    conn.execute("UPDATE queue SET status='expired' WHERE channel=? AND status='pending' AND published_at<>'' AND published_at IS NOT NULL AND published_at<?", (key, expiration))
+                    conn.commit()
                 if row: break
         if not row: return
         item_id, url, key, caption, photo, title, full_text = row
@@ -2511,6 +2550,8 @@ RUBRIC_PUBLISH_LOCK = asyncio.Lock()
 
 async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=None, anniversary_only=False, excluded_links=None):
     """Return the first fully verified recent RSS story, trying alternatives when one page is unusable."""
+    if not editorial_provider_available():
+        return None
     async def load_feed(source, feed_url):
         try:
             timeout = aiohttp.ClientTimeout(total=12, connect=5)
@@ -2576,9 +2617,9 @@ async def _rubric_rss_item(session, pattern, channel_key="anime", rubric_key=Non
         except Exception as exc:
             log.warning("Rubric editorial review failed; skipping candidate %s: %s", link, str(exc)[:180])
             continue
-        if not decision:
-            log.warning("Rubric candidate skipped: editorial review is not configured (%s)", source)
-            continue
+        if not decision or decision.get("provider") == "unavailable":
+            log.info("Rubric held: editorial providers unavailable (%s)", source)
+            break
         if not usable_editorial(decision,QUALITY_SCORE) or off_topic_title(channel_key,decision.get("headline_ru", "")):
             log.info(
                 "Rubric candidate rejected by editorial gate: score=%s type=%s factual=%s confidence=%.2f reason=%s title=%s",

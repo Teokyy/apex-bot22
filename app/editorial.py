@@ -10,6 +10,8 @@ import logging
 import os
 import re
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 log = logging.getLogger("newsmuds.editorial")
 
@@ -117,6 +119,34 @@ async def _request_review(session, provider, url, key, model, payload):
 _REVIEW_SEMAPHORE = asyncio.Semaphore(1)
 _PROVIDER_COOLDOWN = {}
 PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS = max(300, int(os.getenv("PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS", "1800")))
+_RATE_LIMIT_STREAK = {}
+
+def provider_available():
+    now = time.monotonic()
+    return (configured() and _PROVIDER_COOLDOWN.get("primary", 0) <= now) or (backup_configured() and _PROVIDER_COOLDOWN.get("backup", 0) <= now)
+
+def _note_provider_failure(provider, exc):
+    message = str(exc)
+    if getattr(exc, "status", None) != 429 and "429" not in message and "Too Many Requests" not in message and "quota" not in message.lower():
+        return
+    streak = _RATE_LIMIT_STREAK.get(provider, 0) + 1
+    _RATE_LIMIT_STREAK[provider] = streak
+    delay = min(PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS * (2 ** min(streak-1, 3)), max(PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS, 7200))
+    retry_after = (getattr(exc, "headers", None) or {}).get("Retry-After")
+    if retry_after:
+        try:
+            delay = max(delay, float(retry_after))
+        except (ValueError, TypeError):
+            try:
+                delay = max(delay, (parsedate_to_datetime(retry_after).astimezone(timezone.utc) - datetime.now(timezone.utc)).total_seconds())
+            except (ValueError, TypeError, OverflowError):
+                pass
+    _PROVIDER_COOLDOWN[provider] = time.monotonic() + delay
+    log.warning("Editorial %s provider paused after rate limiting for %.0f seconds", provider, delay)
+
+def _note_provider_success(provider):
+    _RATE_LIMIT_STREAK.pop(provider, None)
+    _PROVIDER_COOLDOWN.pop(provider, None)
 
 async def review_story(session, channel, title, article_text, source_name="", heuristic_score=0):
     """Use one editorial provider at a time; fail closed when both are rate-limited."""
@@ -138,13 +168,13 @@ async def review_story(session, channel, title, article_text, source_name="", he
             return None
 
         errors = []
-        now = time.monotonic()
         for provider, url, key, model in providers:
-            if _PROVIDER_COOLDOWN.get(provider, 0) > now:
+            if _PROVIDER_COOLDOWN.get(provider, 0) > time.monotonic():
                 errors.append(f"{provider}: temporarily paused after rate limit")
                 continue
             try:
                 result = await _request_review(session, provider, url, key, model, payload)
+                _note_provider_success(provider)
                 if provider == "backup":
                     log.warning("Editorial decision uses backup provider after primary failure")
                 return result
@@ -152,9 +182,7 @@ async def review_story(session, channel, title, article_text, source_name="", he
                 message = str(exc)
                 errors.append(f"{provider}: {message}")
                 log.warning("Editorial %s provider failed: %s", provider, exc)
-                if "429" in message or "Too Many Requests" in message or "quota" in message.lower():
-                    _PROVIDER_COOLDOWN[provider] = now + PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS
-                    log.warning("Editorial %s provider paused after rate limiting", provider)
+                _note_provider_failure(provider, exc)
 
         # Never bypass editorial review just because providers are unavailable.
         log.error("Editorial review unavailable; holding story: %s", "; ".join(errors)[:500])
@@ -211,29 +239,31 @@ async def _request_translation(session, url, key, model, text):
     return result
 
 async def translate_to_russian(session, text):
-    """Translate using configured editorial AI providers, respecting shared rate-limit cooldowns."""
+    """Serialize translation with editorial reviews using the same API quota."""
+    async with _REVIEW_SEMAPHORE:
+        return await _translate_with_provider(session, text)
+
+async def _translate_with_provider(session, text):
     errors = []
     providers = []
     if configured():
         providers.append(("primary", API_URL, API_KEY, MODEL))
     if backup_configured():
         providers.append(("backup", BACKUP_API_URL, BACKUP_API_KEY, BACKUP_MODEL))
-    now = time.monotonic()
     for name, url, key, model in providers:
-        if _PROVIDER_COOLDOWN.get(name, 0) > now:
+        if _PROVIDER_COOLDOWN.get(name, 0) > time.monotonic():
             errors.append(f"{name}: temporarily paused after rate limit")
             continue
         try:
             translated = await _request_translation(session, url, key, model, str(text or "")[:5000])
+            _note_provider_success(name)
             log.info("AI translation succeeded via %s provider", name)
             return translated
         except Exception as exc:
             message = str(exc)
             errors.append(f"{name}: {message}")
             log.warning("AI translation %s provider failed: %s", name, exc)
-            if "429" in message or "Too Many Requests" in message or "quota" in message.lower():
-                _PROVIDER_COOLDOWN[name] = time.monotonic() + PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS
-                log.warning("AI translation %s provider paused for %s seconds after rate limiting", name, PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS)
+            _note_provider_failure(name, exc)
     if errors:
         raise RuntimeError("AI translation unavailable: " + "; ".join(errors)[:400])
     raise RuntimeError("No AI translation provider is configured")
