@@ -1675,6 +1675,36 @@ def defer_article(channel, link, urgent_only=False):
             _ARTICLE_RETRY_AFTER.pop(next(iter(_ARTICLE_RETRY_AFTER)))
     _ARTICLE_RETRY_AFTER[(channel, link)] = now + (1800 if urgent_only else 7200)
 
+# Quiet feeds get a bounded second chance, not a mandatory publication quota.
+# Count both already published and ready-to-publish fresh stories.
+def ready_story_count(conn, key, now):
+    cutoff = (now - timedelta(hours=48)).isoformat()
+    waiting = conn.execute(
+        "SELECT COUNT(*) FROM queue WHERE channel=? AND status='pending' "
+        "AND (published_at='' OR published_at IS NULL OR published_at>=?)",
+        (key, cutoff),
+    ).fetchone()[0]
+    return count_today(conn, key, now, EDITORIAL_TZ) + waiting
+
+
+def balanced_review_budget(conn, key, urgent_only, now):
+    if urgent_only:
+        return 1
+    return max(MAX_EDITORIAL_REVIEWS_PER_CYCLE, 3) if ready_story_count(conn, key, now) < 2 else MAX_EDITORIAL_REVIEWS_PER_CYCLE
+
+
+def balanced_editorial(decision, channel, original_title, age_hours, ready):
+    # Once the feed has two good stories, return to its existing strict threshold.
+    # Only fresh, highly confident, factual B-tier news may fill a quiet feed.
+    if off_topic_title(channel, original_title) or off_topic_title(channel, (decision or {}).get("headline_ru", "")):
+        return False
+    if usable_editorial(decision, QUALITY_SCORE):
+        return True
+    return bool(ready < 2 and age_hours is not None and 0 <= age_hours <= 24
+        and (decision or {}).get("confidence", 0) >= .85
+        and usable_editorial(decision, max(MIN_AUTO_PUBLISH_SCORE, 60)))
+
+
 async def collect_channel(session, key, urgent_only=False):
     if not editorial_provider_available():
         log.info("Editorial providers cooling down; skipping %s collection without spending review slots", key)
@@ -1729,8 +1759,10 @@ async def collect_channel(session, key, urgent_only=False):
         # Highest-value stories first; close scores retain newest-first ordering.
         candidates.sort(key=lambda item: (item[0], getattr(item[2], "published_parsed", None) or (0,)*9), reverse=True)
         editorial_reviews = 0
+        review_budget = balanced_review_budget(conn, key, urgent_only, datetime.now(timezone.utc))
+        log.info("Editorial review budget for %s: %d (urgent=%s)", key, review_budget, urgent_only)
         for score, source, entry, link, original_title, original_summary in candidates:
-            if editorial_reviews >= (1 if urgent_only else MAX_EDITORIAL_REVIEWS_PER_CYCLE):
+            if editorial_reviews >= review_budget:
                 log.info("Editorial review budget reached for %s (%d); remaining candidates stay unseen for next cycle", key, editorial_reviews)
                 break
             try:
@@ -1777,7 +1809,8 @@ async def collect_channel(session, key, urgent_only=False):
                     break
                 if editorial:
                     score = editorial["score"]
-                    if not usable_editorial(editorial, QUALITY_SCORE) or off_topic_title(key, editorial.get("headline_ru", "")):
+                    if not balanced_editorial(editorial, key, original_title, entry_age_hours(entry),
+                                              ready_story_count(conn, key, datetime.now(timezone.utc))):
                         log.info(
                             "Editorial hold/drop (%s, %s/100, %s, confidence %.2f): %s — %s",
                             editorial["tier"], score, editorial["content_type"],

@@ -34,7 +34,7 @@ SYSTEM_PROMPT = """Ты — строгий выпускающий редакто
 Верни только JSON-объект со схемой:
 {"score":0,"tier":"D","content_type":"news|opinion|review|guide|rumor|advertisement|other","rubric":"короткая рубрика","reason":"одно-два предложения по-русски","confidence":0.0,"is_factual_news":false,"is_urgent":false,"headline_ru":"краткий русский заголовок 10–100 символов","lead_ru":"1–2 законченных предложения по-русски, до 300 символов"}
 Для AniMuds выбирай анонсы, продолжения, трейлеры, даты выхода, завершения и важные события аниме/манги. Не включай туризм, горячие источники, сувениры, плюшевые игрушки, коллаборационный мерч. Для GameMuds выбирай релизы, значимые обновления, студии, киберспорт, бесплатные игры и действительно важное игровое железо, не чайные сервизы, нерелевантные компьютерные эксперименты или биографии журналистов.
-headline_ru и lead_ru должны передавать главное событие и конкретные факты из статьи: кто, что, дата/платформа, если подтверждены; никаких рекламных вступлений, обрыва, многоточий, выдумок, повторения заголовка или биографии автора. Отличай фанатский мод от официального DLC; не приписывай студии работу фанатов. Названия сохраняй узнаваемыми. Если новость не заслуживает отдельной публикации в канале с 4–6 постами в день, оцени ниже 70.
+headline_ru и lead_ru должны передавать главное событие и конкретные факты из статьи: кто, что, дата/платформа, если подтверждены; никаких рекламных вступлений, обрыва, многоточий, выдумок, повторения заголовка или биографии автора. Отличай фанатский мод от официального DLC; не приписывай студии работу фанатов. Названия сохраняй узнаваемыми. Для подтверждённых свежих релизов, анонсов и важных обновлений средней значимости ставь 60–74, если они действительно полезны аудитории; не занижай балл лишь из-за небольшой студии. Мнение, реклама и слухи не становятся новостью даже при пустой ленте.
 is_urgent=true только для действительно исключительной своевременной новости уровня S: подтверждённый внезапный релиз, важнейший анонс, дата премьеры/релиза крупного проекта, отмена/закрытие/крупное отраслевое событие, которое теряет ценность через несколько часов. Известная франшиза, слух, рядовой трейлер, мелкий патч или обычная дата выхода сами по себе не срочные.
 Шкала: S=90-100 исключительное событие; A=75-89 очень важно; B=55-74 достойно публикации; C=35-54 второстепенно/нужна проверка; D=0-34 не публиковать.
 Если content_type не news или is_factual_news=false, ограничь score максимумом 34, кроме подтверждённой новости о самом факте существования слуха/утечки — её всё равно оценивай осторожно.
@@ -127,11 +127,15 @@ def provider_available():
 
 def _note_provider_failure(provider, exc):
     message = str(exc)
-    if getattr(exc, "status", None) != 429 and "429" not in message and "Too Many Requests" not in message and "quota" not in message.lower():
+    status = getattr(exc, "status", None)
+    rate_limited = status == 429 or "429" in message or "Too Many Requests" in message or "quota" in message.lower()
+    transient = status in (500, 502, 503, 504)
+    if not rate_limited and not transient:
         return
     streak = _RATE_LIMIT_STREAK.get(provider, 0) + 1
     _RATE_LIMIT_STREAK[provider] = streak
-    delay = min(PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS * (2 ** min(streak-1, 3)), max(PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS, 7200))
+    base = PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS if rate_limited else 900
+    delay = min(base * (2 ** min(streak-1, 3)), max(base, 7200))
     retry_after = (getattr(exc, "headers", None) or {}).get("Retry-After")
     if retry_after:
         try:
@@ -142,7 +146,7 @@ def _note_provider_failure(provider, exc):
             except (ValueError, TypeError, OverflowError):
                 pass
     _PROVIDER_COOLDOWN[provider] = time.monotonic() + delay
-    log.warning("Editorial %s provider paused after rate limiting for %.0f seconds", provider, delay)
+    log.warning("Editorial %s provider paused after temporary failure for %.0f seconds", provider, delay)
 
 def _note_provider_success(provider):
     _RATE_LIMIT_STREAK.pop(provider, None)
@@ -170,7 +174,7 @@ async def review_story(session, channel, title, article_text, source_name="", he
         errors = []
         for provider, url, key, model in providers:
             if _PROVIDER_COOLDOWN.get(provider, 0) > time.monotonic():
-                errors.append(f"{provider}: temporarily paused after rate limit")
+                errors.append(f"{provider}: temporarily paused after provider failure")
                 continue
             try:
                 result = await _request_review(session, provider, url, key, model, payload)
@@ -252,7 +256,7 @@ async def _translate_with_provider(session, text):
         providers.append(("backup", BACKUP_API_URL, BACKUP_API_KEY, BACKUP_MODEL))
     for name, url, key, model in providers:
         if _PROVIDER_COOLDOWN.get(name, 0) > time.monotonic():
-            errors.append(f"{name}: temporarily paused after rate limit")
+            errors.append(f"{name}: temporarily paused after provider failure")
             continue
         try:
             translated = await _request_translation(session, url, key, model, str(text or "")[:5000])
